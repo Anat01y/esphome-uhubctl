@@ -197,15 +197,18 @@ void UsbBus::read_location(const WatchedPort *port, char *location, uint8_t *por
   xSemaphoreGive(this->snapshot_lock_);
 }
 
-void UsbBus::set_slots(std::vector<WatchedPort *> slots, bool fixed, uint32_t root_id) {
+void UsbBus::set_slots(std::vector<WatchedPort *> slots, bool fixed, uint32_t root_id, ChipRule rule) {
   this->slots_ = std::move(slots);
   this->slots_fixed_ = fixed;
   this->slots_root_id_ = root_id;
+  this->chip_rule_ = rule;
   this->slots_mapped_ = !this->slots_.empty();
   for (auto *w : this->slots_) {
     if (w->location[0] == '\0')
       this->slots_mapped_ = false;
   }
+  // A fixed mapping is the user's; a restored one is checked once the hub has settled.
+  this->slots_verified_ = fixed;
 }
 
 void UsbBus::request_relearn() {
@@ -215,7 +218,7 @@ void UsbBus::request_relearn() {
   xQueueSend(this->queue_, &cmd, pdMS_TO_TICKS(50));
 }
 
-bool UsbBus::take_learned_mapping(std::vector<SlotLocation> *out, uint32_t *root_id) {
+bool UsbBus::take_learned_mapping(std::vector<SlotLocation> *out, uint32_t *root_id, ChipRule *rule) {
   xSemaphoreTake(this->snapshot_lock_, portMAX_DELAY);
   bool pending = this->learned_pending_;
   if (pending) {
@@ -228,6 +231,7 @@ bool UsbBus::take_learned_mapping(std::vector<SlotLocation> *out, uint32_t *root
       out->push_back(sl);
     }
     *root_id = this->slots_root_id_;
+    *rule = this->chip_rule_;
   }
   xSemaphoreGive(this->snapshot_lock_);
   return pending;
@@ -425,6 +429,8 @@ void UsbBus::remove_(int idx) {
   }
   ESP_LOGI(TAG, "Detached: %s", n.location);
   this->topology_changed_(n.is_hub);
+  if (n.parent < 0 && !this->slots_fixed_)
+    this->slots_verified_ = false;  // the next hub may be another one: check the mapping again
   if (n.parent >= 0)
     this->nodes_[n.parent].child[n.parent_port] = -1;
   this->addr_used_[n.addr] = false;
@@ -835,6 +841,8 @@ bool UsbBus::is_chip_(int idx) const {
     return false;
   if (n.parent < 0)
     return true;
+  if (this->chip_rule_ == CHIPS_ANY_HUB)
+    return this->is_chip_(n.parent);
   int root = this->root_node_();
   return root >= 0 && this->node_id_(idx) == this->node_id_(root) && this->is_chip_(n.parent);
 }
@@ -870,7 +878,54 @@ void UsbBus::clear_slots_() {
   }
   xSemaphoreGive(this->snapshot_lock_);
   this->slots_mapped_ = false;
+  this->slots_verified_ = false;
+  // A port switched off by the old mapping may hide one of the hub's chips: power the ports so
+  // the whole hub is seen. Learning applies the switches' states again.
+  this->power_on_unwatched_();
   this->topology_changed_(true);
+}
+
+void UsbBus::power_on_unwatched_() {
+  for (int i = 0; i < MAX_DEVICES; i++) {
+    Node &h = this->nodes_[i];
+    if (!h.used || !h.is_hub || h.lpsm == LPSM_NONE)
+      continue;
+    for (int p = 1; p <= h.nports; p++) {
+      if (h.port_status[p] & PORT_STAT_POWER)
+        continue;
+      bool watched = false;
+      for (auto *w : this->watched_)
+        watched |= w->slot < 0 && w->port == p && strcmp(w->location, h.location) == 0;
+      if (watched)
+        continue;  // a port from YAML keeps its switch state
+      this->port_feature_(h, p, true, FEAT_PORT_POWER);
+      uint16_t st;
+      if (this->port_status_(h, p, &st, nullptr) == ESP_OK)
+        h.port_status[p] = st;
+    }
+  }
+}
+
+// A restored mapping must be what learning would give on the attached hub. Otherwise it is from
+// another hub (with the same chip, else enumerate_() caught it) and would switch the wrong ports.
+bool UsbBus::verify_slots_() {
+  int root = this->root_node_();
+  if (root < 0 || !this->nodes_[root].is_hub)
+    return true;  // nothing to check against yet
+  std::vector<SlotLocation> ports;
+  this->collect_ports_(root, &ports);
+  bool match = ports.size() == this->slots_.size();
+  for (size_t i = 0; match && i < ports.size(); i++)
+    match = ports[i].port == this->slots_[i]->port && strcmp(ports[i].location, this->slots_[i]->location) == 0;
+  if (match) {
+    ESP_LOGD(TAG, "The saved port mapping matches the hub");
+    this->slots_verified_ = true;
+    return true;
+  }
+  ESP_LOGW(TAG, "The saved port mapping does not match this hub (%u ports found): learning it again",
+           static_cast<unsigned>(ports.size()));
+  this->clear_slots_();
+  return false;
 }
 
 // Once the tree has been quiet for SETTLE_MS: learn the slot mapping if needed, rebuild the report.
@@ -878,6 +933,8 @@ void UsbBus::settle_() {
   if (!this->topo_dirty_ || xTaskGetTickCount() - this->topo_changed_at_ < pdMS_TO_TICKS(SETTLE_MS))
     return;
   this->topo_dirty_ = false;
+  if (!this->slots_.empty() && this->slots_mapped_ && !this->slots_verified_ && !this->verify_slots_())
+    return;  // cleared: learned at the next settle, once the powered ports have shown up
   if (!this->slots_.empty() && !this->slots_mapped_)
     this->learn_slots_();
   this->build_report_();
@@ -887,24 +944,46 @@ void UsbBus::learn_slots_() {
   int root = this->root_node_();
   if (root < 0 || !this->nodes_[root].is_hub)
     return;
+  // The configured port count decides which hubs are the hub's own chips: first those of the same
+  // model as the first chip (most multi-chip hubs), else every hub. A hub plugged in by the user
+  // adds ports under both rules, so it never matches and nothing is mapped.
+  // chip_rule_ is read by take_learned_mapping() on the main loop: change it under the lock.
+  // collect_ports_() only walks the tree in memory, so the lock is held briefly.
   std::vector<SlotLocation> ports;
-  this->collect_ports_(root, &ports);
+  size_t same_model_count = 0;
+  ChipRule rule = CHIPS_SAME_MODEL;
+  xSemaphoreTake(this->snapshot_lock_, portMAX_DELAY);
+  for (ChipRule r : {CHIPS_SAME_MODEL, CHIPS_ANY_HUB}) {
+    this->chip_rule_ = r;
+    ports.clear();
+    this->collect_ports_(root, &ports);
+    if (r == CHIPS_SAME_MODEL)
+      same_model_count = ports.size();
+    if (ports.size() == this->slots_.size()) {
+      rule = r;
+      break;
+    }
+  }
+  this->chip_rule_ = ports.size() == this->slots_.size() ? rule : CHIPS_SAME_MODEL;
   if (ports.size() != this->slots_.size()) {
+    xSemaphoreGive(this->snapshot_lock_);
     ESP_LOGW(TAG,
-             "Found %u ports for devices on the hub, but 'ports: %u' is configured: ports are not mapped. "
-             "Check the ports value, or set the mapping with 'order:' (see the topology report).",
-             static_cast<unsigned>(ports.size()), static_cast<unsigned>(this->slots_.size()));
+             "Found %u ports for devices on the hub (%u counting every hub on it as part of it), but "
+             "'ports: %u' is configured: ports are not mapped. Check the ports value, or set the mapping "
+             "with 'order:' (see the topology report).",
+             static_cast<unsigned>(same_model_count), static_cast<unsigned>(ports.size()),
+             static_cast<unsigned>(this->slots_.size()));
     return;
   }
-  xSemaphoreTake(this->snapshot_lock_, portMAX_DELAY);
   for (size_t i = 0; i < ports.size(); i++) {
     memcpy(this->slots_[i]->location, ports[i].location, LOC_LEN);
     this->slots_[i]->port = ports[i].port;
   }
+  this->slots_root_id_ = this->node_id_(root);  // with learned_pending_: read together by take_learned_mapping()
   this->learned_pending_ = true;
   xSemaphoreGive(this->snapshot_lock_);
   this->slots_mapped_ = true;
-  this->slots_root_id_ = this->node_id_(root);
+  this->slots_verified_ = true;
   this->topo_hubs_changed_ = true;  // report the new mapping
   ESP_LOGI(TAG, "Learned the port mapping: %u ports", static_cast<unsigned>(ports.size()));
 

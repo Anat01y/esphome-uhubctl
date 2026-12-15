@@ -65,15 +65,19 @@ plus a `Re-learn port mapping` button.
 
 At first boot the component maps the slots to the hub's ports:
 
-1. It finds the hub's own chips: the hub on the ESP32's port, and hubs of the same model chained
-   below it. Multi-port hubs (7, 10, 16 ports) are several hub chips in one case. The ports that
-   link the chips are internal and get no slot.
+1. It finds the hub's own chips. Multi-port hubs (7, 10, 16 ports) are several hub chips in one
+   case; the ports that link the chips are internal and get no slot. The chips are the hub on the
+   ESP32's port and the hubs of the same model chained below it, or, if that does not give
+   `ports` ports, every hub below it (hubs with chips of different models).
 2. If the number of remaining ports equals `ports`, slots are assigned in tree order (a chip's
    ports 1, 2, ..., descending into internal links in place) and the mapping is saved to flash.
    If it does not match, nothing is mapped (the device sensors show `not mapped`) and the log says
-   what was found.
+   what was found. A hub plugged into one of the ports while the mapping is learned adds ports, so
+   the count does not match: unplug it, or use `order:`.
 3. On later boots the saved mapping is used right away, so each port gets its switch state as soon
-   as its chip appears. `Re-learn port mapping` (or a different hub) learns it again.
+   as its chip appears. Once the hub has settled the mapping is checked against it; if it does not
+   match (another hub, even with the same chip), it is learned again. `Re-learn port mapping` does
+   the same on request. While a mapping is learned, every port is powered.
 
 USB cannot tell which socket on the case is "7", so slot `USB 07` is always the same socket but
 not necessarily the one labelled 7. To find out, plug a device into each socket and watch which

@@ -59,11 +59,6 @@ void UsbHubComponent::add_switch(UsbHubSwitch *sw, PortEntry *entry) {
 }
 #endif
 
-ESPPreferenceObject UsbHubComponent::slots_pref_() {
-  // Keyed by the slot count: a different `ports:` value does not reuse an old mapping.
-  return global_preferences->make_preference<SavedSlots>(fnv1_hash("usbhub_slots") ^ this->slots_.size(), true);
-}
-
 void UsbHubComponent::setup() {
 #ifdef USE_SWITCH
   // Restore switch states first: they decide how the hub ports are powered on attach.
@@ -74,20 +69,25 @@ void UsbHubComponent::setup() {
 #endif
   if (!this->slots_.empty()) {
     uint32_t root_id = 0;
+    ChipRule rule = CHIPS_SAME_MODEL;
     if (!this->slots_fixed_) {
+      // Keyed by the slot count: a different `ports:` value does not reuse an old mapping.
+      this->slots_pref_ =
+          global_preferences->make_preference<SavedSlots>(fnv1_hash("usbhub_slots") ^ this->slots_.size(), true);
       // Restore the learned mapping, so ports get their switch state as soon as the hub appears.
       SavedSlots saved{};
-      if (this->slots_pref_().load(&saved) && saved.count == this->slots_.size()) {
+      if (this->slots_pref_.load(&saved) && saved.count == this->slots_.size()) {
         for (size_t i = 0; i < this->slots_.size(); i++) {
           memcpy(this->slots_[i]->location, saved.slots[i].location, LOC_LEN);
           this->slots_[i]->location[LOC_LEN - 1] = '\0';
           this->slots_[i]->port = saved.slots[i].port;
         }
         root_id = saved.root_id;
+        rule = saved.chip_rule == CHIPS_ANY_HUB ? CHIPS_ANY_HUB : CHIPS_SAME_MODEL;
       }
     }
     std::vector<WatchedPort *> slots(this->slots_.begin(), this->slots_.end());
-    this->bus_.set_slots(std::move(slots), this->slots_fixed_, root_id);
+    this->bus_.set_slots(std::move(slots), this->slots_fixed_, root_id, rule);
   }
   std::vector<WatchedPort *> watched(this->ports_.begin(), this->ports_.end());
   esp_err_t err = this->bus_.start(this->config_, std::move(watched));
@@ -104,17 +104,19 @@ void UsbHubComponent::setup() {
 void UsbHubComponent::loop() {
   std::vector<SlotLocation> learned;
   uint32_t root_id;
-  if (this->bus_.take_learned_mapping(&learned, &root_id)) {
+  ChipRule rule;
+  if (this->bus_.take_learned_mapping(&learned, &root_id, &rule)) {
     auto *saved = new SavedSlots{};  // ~1.6 kB, keep it off the loop task's stack
     saved->root_id = root_id;
     saved->count = learned.size();
+    saved->chip_rule = rule;
     for (size_t i = 0; i < learned.size() && i < MAX_SLOTS; i++)
       saved->slots[i] = learned[i];
     // Written to flash with ESPHome's next preference flush; if it is lost, the same mapping is
     // learned again on the next boot.
-    this->slots_pref_().save(saved);
+    this->slots_pref_.save(saved);
     delete saved;
-    ESP_LOGI(TAG, "Saved the port mapping");
+    ESP_LOGI(TAG, "Saved the port mapping (hub %04" PRIx32 ":%04" PRIx32 ")", root_id >> 16, root_id & 0xFFFF);
   }
 
   this->log_report_piece_();
@@ -210,7 +212,7 @@ void UsbHubComponent::relearn() {
     return;
   if (!this->slots_fixed_) {
     SavedSlots *empty = new SavedSlots{};
-    this->slots_pref_().save(empty);
+    this->slots_pref_.save(empty);
     delete empty;
   }
   this->bus_.request_relearn();

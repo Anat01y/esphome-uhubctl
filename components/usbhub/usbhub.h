@@ -93,6 +93,7 @@ class UsbHubComponent : public Component {
   struct SavedSlots {
     uint32_t root_id;  // vid << 16 | pid of the hub's first chip
     uint16_t count;
+    uint8_t chip_rule;  // ChipRule the mapping was learned with
     SlotLocation slots[MAX_SLOTS];
   };
 
@@ -100,13 +101,13 @@ class UsbHubComponent : public Component {
   void describe_(const PortEntry *entry, char *out, size_t len);
   void log_report_(bool config_level);
   void log_report_piece_();
-  ESPPreferenceObject slots_pref_();
 
   UsbBus::Config config_;
   UsbBus bus_;
   std::vector<PortEntry *> ports_;  // every entry, YAML ports and slots
   std::vector<PortEntry *> slots_;  // automatic mode, in slot order
   bool slots_fixed_{false};
+  ESPPreferenceObject slots_pref_;  // automatic mode: the learned mapping, created once in setup()
   uint32_t last_generation_{0};
   uint32_t last_topology_generation_{0};
   // The report goes to the log one piece per loop() call: a long blocking log write stalls the loop.
