@@ -44,6 +44,7 @@ struct WatchedPort {
   std::atomic<bool> desired_on{true};  // power state to apply when the hub (re)appears
   // Written by the bus task, read by the main loop, guarded by UsbBus::snapshot_lock_.
   bool hub_present{false};
+  bool mapped{false};  // location was set when last published ("not mapped" vs "hub not found")
   uint16_t status{0};
   char device[DESC_LEN]{};  // description of the device on the port, "" if none or not enumerated
 };
@@ -157,13 +158,15 @@ class UsbBus {
   uint32_t node_id_(int idx) const;
   bool is_chip_(int idx) const;
   int root_node_() const;
-  void collect_ports_(int hub, std::vector<SlotLocation> *out) const;
+  void collect_ports_(int hub, std::vector<SlotLocation> *out, bool stop_at_slots = false) const;
+  bool is_slot_(const char *location, uint8_t port) const;
   void topology_changed_(bool hubs);
   void settle_();
   void learn_slots_();
   void clear_slots_();
   bool verify_slots_();
   void power_on_unwatched_();
+  void power_off_after_failed_learn_();
   void build_report_();
 
   Config config_;
@@ -181,7 +184,9 @@ class UsbBus {
   std::vector<WatchedPort *> slots_;
   bool slots_fixed_{false};
   bool slots_mapped_{false};
-  bool slots_verified_{false};            // the mapping matches the attached hub
+  bool slots_verified_{false};  // the mapping matches the attached hub
+  // Ports clear_slots_() powered on so learning sees the whole hub; off again if learning fails.
+  std::vector<SlotLocation> powered_for_learning_;
   uint32_t slots_root_id_{0};             // under snapshot_lock_ (read by take_learned_mapping)
   ChipRule chip_rule_{CHIPS_SAME_MODEL};  // under snapshot_lock_ like slots_root_id_
   bool learned_pending_{false};           // a new mapping for take_learned_mapping(), under snapshot_lock_
