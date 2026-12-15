@@ -1,5 +1,5 @@
-build/
-managed_components/
-sdkconfig
-sdkconfig.old
-dependencies.lock
+# ESPHome
+.esphome/
+secrets.yaml
+__pycache__/
+*.pyc

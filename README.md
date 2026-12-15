@@ -1,131 +1,146 @@
-# esp-uhubctl
+# esphome-uhubctl
 
-[uhubctl](https://github.com/mvp/uhubctl) for the ESP32-S3: turn power on and off for the
-individual ports of a USB hub. The ESP32-S3 acts as the USB host instead of a PC.
+[uhubctl](https://github.com/mvp/uhubctl) for [ESPHome](https://esphome.io): switch the power of
+individual USB hub ports from Home Assistant. An ESP32-S3 (or S2) acts as the USB host for
+the hub, the way a PC does for desktop uhubctl.
 
-The firmware gives you a serial console with a `uhubctl` command. It takes the same options
-and prints the same output as the desktop tool.
+For every hub port you can expose:
 
-```
-uhubctl> uhubctl
-Current status for hub 1-1 [2109:2817 VIA Labs, Inc. USB2.0 Hub, USB 2.10, 4 ports, ppps]
-  Port 1: 0103 power enable connect
-  Port 2: 0100 power
-  Port 3: 0100 power
-  Port 4: 0100 power
-uhubctl> uhubctl -p 1 -a cycle -d 3
-```
+| Platform | Entity | What it does |
+|---|---|---|
+| `switch` | USB n power | Port power on/off (`uhubctl -a on/off`), state restored after reboot |
+| `button` | USB n power cycle | Off, wait `off_time`, on (`uhubctl -a cycle`) |
+| `binary_sensor` | USB n connected | A device is connected to the port |
+| `text_sensor` | USB n device | What is on the port: `1915:c00a Nordic Semiconductor nRF52 Connectivity C8C715759851`, `empty`, `off` |
 
-## How it works
-
-- The ESP32-S3 USB OTG controller runs in host mode. The firmware drives it through ESP-IDF's
-  low-level host controller driver (HCD, a private API, tested with ESP-IDF v5.5) instead of
-  the USB Host Library.
-- The ESP32-S3 has only 8 host channels. The standard stack assigns one to every pipe, and a hub
-  needs two (control + interrupt). A 16-port hub contains 5 hub chips, so the standard stack
-  cannot handle it. This firmware uses **one control pipe for all devices**: before each
-  request it points the pipe at the target address. Hub interrupt endpoints are not used;
-  every hub's ports are polled with `GET_STATUS` instead (every 500 ms by default).
-- Every device found is enumerated (address, descriptors, strings), so port lines show what is
-  attached, as uhubctl does. Hubs are configured and their ports powered.
-- Port power uses the same hub class requests uhubctl sends through libusb:
-  `GET_STATUS(port)` and `SET_FEATURE`/`CLEAR_FEATURE(PORT_POWER)`.
-
-Example with a 16-port hub (5 chained RTS5411 hubs):
-
-```
-uhubctl> uhubctl -l 1-1.4
-Current status for hub 1-1.4 [0bda:5411 Generic USB2.1 Hub, USB 2.10, 4 ports, ppps]
-  Port 1: 0103 power enable connect [1915:c00a Nordic Semiconductor nRF52 Connectivity C8C715759851]
-  ...
-uhubctl> uhubctl -l 1-1.4 -p 4 -a cycle -d 2
-```
+Chained hubs work, including 16-port hubs built from 5 hub chips.
 
 ## Hardware
 
-| What | Connection |
-|---|---|
-| Hub upstream port | ESP32-S3 USB OTG: GPIO19 (D−) and GPIO20 (D+). On ESP32-S3-DevKitC-1 this is the port labelled **USB** |
-| Console | UART0 (GPIO43 TX / GPIO44 RX). On DevKitC-1 this is the port labelled **UART** (CP210x/CH343 bridge), 115200 baud |
-| VBUS for the hub | The ESP32-S3 cannot switch 5 V on the OTG port, and many boards (including DevKitC-1 by default) do not output 5 V there. Use a **self-powered hub** (recommended), or check your board's schematic for a VBUS-out option |
+- **ESP32-S3** (or ESP32-S2) board. The hub goes on the **USB OTG** port: GPIO19 (D−) and GPIO20 (D+).
+  On ESP32-S3-DevKitC-1 that is the connector labelled **USB**.
+- **Hub with per-port power switching** ("ppps"). See uhubctl's
+  [compatible hubs](https://github.com/mvp/uhubctl#compatible-usb-hubs). Many cheap hubs report
+  ppps without real power switches: the port reports "off" but the device stays powered.
+- **5 V for the hub.** Most boards do not output 5 V on the OTG connector. Use a self-powered hub,
+  or a board option that feeds the board's 5 V to that connector (some ESP32-S3 boards have a
+  `USB-OTG` solder jumper).
+- **Logging** must use UART0 (the **UART** connector on DevKitC boards). The chip has one internal
+  USB PHY, and the hub takes it over. The component refuses a config that logs over the
+  built-in USB port.
 
-Port power switching works only on hubs that really switch VBUS per port ("ppps").
-See uhubctl's [list of compatible hubs](https://github.com/mvp/uhubctl#compatible-usb-hubs).
-The ESP32-S3 host is Full Speed only, which is fine for controlling a USB 2.0 hub.
+## Install
 
-USB-Serial-JTAG shares its PHY with USB OTG, so it is unavailable while this firmware runs.
-Flash through the UART port, or hold BOOT while resetting to get the ROM bootloader.
+```yaml
+esp32:
+  board: esp32-s3-devkitc-1
+  variant: esp32s3
+  framework:
+    type: esp-idf
 
-## Build and flash
+logger:
+  hardware_uart: UART0
 
-ESP-IDF v5.5 (the HCD API used is private, so other versions may need small changes). Locally:
+external_components:
+  - source: github://Anat01y/esphome-uhubctl
+    components: [uhubctl]
 
-```sh
-idf.py set-target esp32s3
-idf.py build
-idf.py -p /dev/cu.usbserial-XXXX flash monitor
+uhubctl:
+
+switch:
+  - platform: uhubctl
+    name: "USB 1 power"
+    location: "1-1"
+    port: 1
+
+button:
+  - platform: uhubctl
+    name: "USB 1 power cycle"
+    location: "1-1"
+    port: 1
+    off_time: 2s
+
+binary_sensor:
+  - platform: uhubctl
+    name: "USB 1 connected"
+    location: "1-1"
+    port: 1
+
+text_sensor:
+  - platform: uhubctl
+    name: "USB 1 device"
+    location: "1-1"
+    port: 1
 ```
 
-Or with Docker, without installing ESP-IDF:
+Complete configs: [examples/basic.yaml](examples/basic.yaml), and
+[examples/16-port-hub.yaml](examples/16-port-hub.yaml) with
+[examples/usb-port.yaml](examples/usb-port.yaml), which puts all 16 ports of a 16-port hub in
+Home Assistant using one package per port.
 
-```sh
-docker run --rm -v "$PWD":/project -w /project espressif/idf:v5.5 idf.py build
-```
+### Finding locations
 
-## Usage
-
-All the uhubctl options that make sense on this hardware are supported:
-
-| Option | Meaning |
-|---|---|
-| `-a, --action off\|on\|cycle\|toggle\|flash` (or `0..4`) | action for the selected ports |
-| `-p, --ports 1,3-4` | ports to operate on [all] |
-| `-l, --location 1-1.3` | limit by hub location |
-| `-L, --level 2` | limit by location level |
-| `-n, --vendor 2109` | limit by VID:PID prefix |
-| `-H, --searchhub text` | limit by hub description |
-| `-s, --search text` | limit by attached device description (selects its hub and port) |
-| `-d, --delay 2` | off time for cycle / on time for flash, seconds |
-| `-r, --repeat 1` | send the power-off request N times |
-| `-w, --wait 20` | ms between repeated power-off requests |
-| `-f, --force` | operate on ganged / non-switching hubs too |
-| `-R, --reset` | reset (re-enumerate) the hub after power-on |
-| `-e`, `-N` | accepted for compatibility, no effect |
-| `-v`, `-h` | version, help |
-
-Examples:
+Ports are addressed like uhubctl: `location` is the hub and `port` its port number.
+`1-1` is the hub on the ESP32's USB port, `1-1.3` is a hub on port 3 of that hub, and so on.
+Hubs with more than 4 or 7 ports are usually several hub chips chained inside one case. Flash
+once with just `uhubctl:` and read the log:
 
 ```
-uhubctl                         # status of all ports
-uhubctl -l 1-1.3 -p 2 -a off    # port 2 of hub 1-1.3 off
-uhubctl -l 1-1.4 -p 2-4 -a on   # ports 2..4 of hub 1-1.4 on
-uhubctl -s C8C715759851 -a cycle  # find a device by serial and power-cycle its port
-uhubctl -l 1-1 -a cycle -d 5    # all ports of hub 1-1 off for 5 s, then on
-uhubctl -l 1-1 -p 1 -a toggle
+[I][uhubctl.bus]: Attached: 1-1 [0bda:5411 Generic USB2.1 Hub, USB 2.10, 4 ports, ppps]
+[I][uhubctl.bus]: Attached: 1-1.3 [0bda:5411 Generic USB2.1 Hub, USB 2.10, 4 ports, ppps]
+[I][uhubctl.bus]: Attached: 1-1.4 [0bda:5411 Generic USB2.1 Hub, USB 2.10, 4 ports, ppps]
+[I][uhubctl.bus]: Attached: 1-1.4.2 [1915:c00a Nordic Semiconductor nRF52 Connectivity D9A4B05E035A]
 ```
 
-Other console commands: `help`, `restart`.
+Here `1-1.4.2` means the device is on hub `1-1.4`, port `2`. Plug a device into each physical
+port in turn to map the printed numbers on the case. Do not create switches for the ports that
+link to the internal hub chips (`1-1` ports 3 and 4 above): turning one off cuts 4 or more ports.
 
-## Configuration (`idf.py menuconfig` → *uhubctl configuration*)
+## Configuration
+
+### `uhubctl:`
 
 | Option | Default | |
 |---|---|---|
-| `UHUBCTL_POWER_ON_ATTACH` | y | Power all ports when a hub is attached (switching hubs start with every port off; the Linux hub driver normally does this) |
-| `UHUBCTL_PERSIST_STATE` | y | Save each hub's (by location) port power state to NVS after every action and restore it when the hub is attached again, including after an ESP32-S3 reboot |
-| `UHUBCTL_CONFIGURE_DEVICES` | y | Send SET_CONFIGURATION to non-hub devices, as a PC would, so they may draw full current |
-| `UHUBCTL_SCAN_INTERVAL_MS` | 500 | How often hub ports are polled for attach/detach |
-| `UHUBCTL_CTRL_TIMEOUT_MS` | 500 | Timeout for control requests |
+| `scan_interval` | `500ms` | How often hub ports are polled for attach/detach (min 100 ms) |
+| `control_timeout` | `500ms` | Timeout for one USB control request |
+| `configure_devices` | `true` | Send SET_CONFIGURATION to devices on the ports, as a PC would, so they may draw full current |
+| `default_port_power` | `true` | Power of ports without a switch, and of switches whose restore mode yields no state |
 
-## Differences from desktop uhubctl
+### Port platforms
 
-- Hubs on the ESP32-S3 OTG port only: `1-1` is the first hub, `1-1.N` a hub on its port N, and so on.
-- Full Speed only (the ESP32-S3 host has no High Speed), and no USB 3, so `-e` has no effect.
-- Low-speed devices (keyboards, mice) are detected on their port but not enumerated, so they show
-  no description and cannot be found with `-s`.
-- `-R` resets the hub with a port reset from its parent (or a root port reset for `1-1`) and enumerates it again.
-- The saved power state is keyed by hub location (e.g. `1-1.3`), since the chips inside one
-  hub usually share a VID:PID.
+All four take `location` (required), `port` (required, 1–14) and the usual entity options
+(`name`, `id`, `icon`, `internal`, ...).
+
+- `switch`: also `restore_mode`, default `RESTORE_DEFAULT_ON`. The restored state is applied
+  when the hub is enumerated, so a port that should stay off does not get switched on at boot.
+- `button`: also `off_time`, default `2s`. While a cycle runs, the switch keeps showing "on".
+
+## How it works
+
+- The component drives the ESP32-S3 USB OTG controller in host mode through ESP-IDF's HCD (host
+  controller driver), one layer below the public USB Host Library.
+- The controller has 8 host channels. The USB Host Library assigns one channel to every pipe,
+  and a hub needs two, so a 16-port hub (5 hub chips) does not fit. This component uses **one**
+  control pipe for every device and points it at the target address before each request.
+  Hub interrupt endpoints are not used; ports are polled with `GET_STATUS` instead.
+- Every device found is enumerated (address, descriptors, strings), so the text sensor can show
+  what is attached. Hubs are configured and their ports powered.
+- Port power uses the same USB 2.0 hub class requests that uhubctl sends through libusb:
+  `GET_STATUS(port)` and `SET_FEATURE`/`CLEAR_FEATURE(PORT_POWER)`.
+- All USB work runs in its own FreeRTOS task. ESPHome's main loop only reads a snapshot and
+  queues commands, so it never blocks on USB.
+
+## Limitations
+
+- ESP-IDF framework only, ESP32-S2/S3 only, and ESP-IDF **5.5.6 or a later 5.5.x** (ESPHome
+  2026.11's default). The HCD is a private ESP-IDF API: `hcd.h` and `usb_private.h` are bundled
+  unchanged from ESP-IDF 5.5.6 (Apache-2.0, © Espressif) and must match the IDF version.
+- Cannot be combined with ESPHome's `usb_host` component (both need the OTG controller).
+- Full Speed only (the ESP32-S2/S3 host has no High Speed), and no USB 3.
+- Low-speed devices (keyboards, mice) behind a hub are shown as `connected` but not identified.
 
 ## License
 
-GPL-2.0, same as uhubctl. See [LICENSE](LICENSE) and [COPYING](COPYING).
+GPL-2.0, as uhubctl. See [LICENSE](LICENSE) and [COPYING](COPYING).
+`hcd.h` and `usb_private.h` are Apache-2.0, © Espressif Systems.

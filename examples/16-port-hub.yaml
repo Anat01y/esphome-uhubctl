@@ -1,0 +1,60 @@
+# ESP32-S3 + 16-port USB hub (5 chained RTS5411 hub chips), every port in Home Assistant.
+#
+# Hub topology as reported by the firmware log ("Attached: 1-1.3 [...]"):
+#   1-1      ports 1,2 = user ports, 3,4 = internal hub chips 1-1.3 and 1-1.4
+#   1-1.3    ports 1,2 = user ports, 3,4 = internal hub chips 1-1.3.3 and 1-1.3.4
+#   1-1.4    ports 1-4 = user ports
+#   1-1.3.3  ports 1-4 = user ports
+#   1-1.3.4  ports 1-4 = user ports
+# Do not expose the internal links: switching one off cuts power to 4-8 ports.
+
+esphome:
+  name: usb-hub
+  friendly_name: USB Hub
+
+esp32:
+  board: esp32-s3-devkitc-1
+  variant: esp32s3
+  framework:
+    type: esp-idf
+
+# The USB OTG port is taken by the hub, so log over UART0 (the "UART" USB port on DevKitC boards).
+logger:
+  hardware_uart: UART0
+
+api:
+  encryption:
+    key: !secret api_encryption_key
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+external_components:
+  - source: github://Anat01y/esphome-uhubctl
+    components: [uhubctl]
+
+uhubctl:
+
+# One package per port; "n" is the number shown in Home Assistant.
+packages:
+  port01: !include { file: usb-port.yaml, vars: { n: "01", location: "1-1", port: 1 } }
+  port02: !include { file: usb-port.yaml, vars: { n: "02", location: "1-1", port: 2 } }
+  port03: !include { file: usb-port.yaml, vars: { n: "03", location: "1-1.3", port: 1 } }
+  port04: !include { file: usb-port.yaml, vars: { n: "04", location: "1-1.3", port: 2 } }
+  port05: !include { file: usb-port.yaml, vars: { n: "05", location: "1-1.4", port: 1 } }
+  port06: !include { file: usb-port.yaml, vars: { n: "06", location: "1-1.4", port: 2 } }
+  port07: !include { file: usb-port.yaml, vars: { n: "07", location: "1-1.4", port: 3 } }
+  port08: !include { file: usb-port.yaml, vars: { n: "08", location: "1-1.4", port: 4 } }
+  port09: !include { file: usb-port.yaml, vars: { n: "09", location: "1-1.3.3", port: 1 } }
+  port10: !include { file: usb-port.yaml, vars: { n: "10", location: "1-1.3.3", port: 2 } }
+  port11: !include { file: usb-port.yaml, vars: { n: "11", location: "1-1.3.3", port: 3 } }
+  port12: !include { file: usb-port.yaml, vars: { n: "12", location: "1-1.3.3", port: 4 } }
+  port13: !include { file: usb-port.yaml, vars: { n: "13", location: "1-1.3.4", port: 1 } }
+  port14: !include { file: usb-port.yaml, vars: { n: "14", location: "1-1.3.4", port: 2 } }
+  port15: !include { file: usb-port.yaml, vars: { n: "15", location: "1-1.3.4", port: 3 } }
+  port16: !include { file: usb-port.yaml, vars: { n: "16", location: "1-1.3.4", port: 4 } }
