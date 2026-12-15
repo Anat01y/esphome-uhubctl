@@ -48,6 +48,13 @@ struct WatchedPort {
   char device[DESC_LEN]{};  // description of the device on the port, "" if none or not enumerated
 };
 
+/// Which hubs below the hub on the ESP32's port count as its own chips (multi-port hubs are
+/// several hub chips in one case) rather than hubs plugged into it.
+enum ChipRule : uint8_t {
+  CHIPS_SAME_MODEL = 0,  // hubs of the same vid:pid as the first chip
+  CHIPS_ANY_HUB = 1,     // every hub (chips of different models)
+};
+
 /// A learned automatic-mode slot: where it is on the hub.
 struct SlotLocation {
   char location[LOC_LEN];
@@ -80,11 +87,13 @@ class UsbBus {
   /// Automatic mode, before start(): the slots in order (also in `watched`). Slots that already
   /// have a location are mapped: `fixed` (from YAML `order:`) or restored from flash, learned on a
   /// hub whose first chip is `root_id` (vid << 16 | pid, 0 = unknown).
-  void set_slots(std::vector<WatchedPort *> slots, bool fixed, uint32_t root_id);
+  /// A restored mapping is checked against the hub once it has settled, and learned again if it
+  /// does not match (another hub with the same chip).
+  void set_slots(std::vector<WatchedPort *> slots, bool fixed, uint32_t root_id, ChipRule rule);
   /// Forget the slot mapping and learn it again once the hub has settled. Safe from any task.
   void request_relearn();
   /// After a newly learned mapping: copy it out (true once per learn). Main loop only.
-  bool take_learned_mapping(std::vector<SlotLocation> *out, uint32_t *root_id);
+  bool take_learned_mapping(std::vector<SlotLocation> *out, uint32_t *root_id, ChipRule *rule);
   /// Incremented when the topology report changes in a way worth logging (hubs or mapping).
   uint32_t topology_generation() const { return this->topology_generation_.load(); }
   /// Copy of the topology report: the hub tree and the config for it.
@@ -153,6 +162,8 @@ class UsbBus {
   void settle_();
   void learn_slots_();
   void clear_slots_();
+  bool verify_slots_();
+  void power_on_unwatched_();
   void build_report_();
 
   Config config_;
@@ -170,8 +181,10 @@ class UsbBus {
   std::vector<WatchedPort *> slots_;
   bool slots_fixed_{false};
   bool slots_mapped_{false};
-  uint32_t slots_root_id_{0};
-  bool learned_pending_{false};  // a new mapping for take_learned_mapping(), under snapshot_lock_
+  bool slots_verified_{false};            // the mapping matches the attached hub
+  uint32_t slots_root_id_{0};             // under snapshot_lock_ (read by take_learned_mapping)
+  ChipRule chip_rule_{CHIPS_SAME_MODEL};  // under snapshot_lock_ like slots_root_id_
+  bool learned_pending_{false};           // a new mapping for take_learned_mapping(), under snapshot_lock_
   // Topology changes are reported once the tree has been quiet for a while.
   bool topo_dirty_{false};
   bool topo_hubs_changed_{false};
