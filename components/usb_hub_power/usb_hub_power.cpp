@@ -1,6 +1,6 @@
 #ifdef USE_ESP32
 
-#include "usbhub.h"
+#include "usb_hub_power.h"
 
 #include <cstring>
 
@@ -8,9 +8,9 @@
 #include "esphome/core/helpers.h"
 #include "esphome/core/log.h"
 
-namespace esphome::usbhub {
+namespace esphome::usb_hub_power {
 
-static const char *const TAG = "usbhub";
+static const char *const TAG = "usb_hub_power";
 
 static PortEntry *new_entry(std::vector<PortEntry *> &ports, bool default_on) {
   auto *e = new PortEntry();  // NOLINT(cppcoreguidelines-owning-memory): lives for the program's lifetime
@@ -20,7 +20,7 @@ static PortEntry *new_entry(std::vector<PortEntry *> &ports, bool default_on) {
   return e;
 }
 
-PortEntry *UsbHubComponent::get_port(const char *location, uint8_t port) {
+PortEntry *UsbHubPowerComponent::get_port(const char *location, uint8_t port) {
   for (auto *e : this->ports_) {
     if (e->slot < 0 && e->port == port && strcmp(e->location, location) == 0)
       return e;
@@ -31,7 +31,7 @@ PortEntry *UsbHubComponent::get_port(const char *location, uint8_t port) {
   return e;
 }
 
-void UsbHubComponent::set_slot_count(uint16_t count) {
+void UsbHubPowerComponent::set_slot_count(uint16_t count) {
   for (uint16_t i = this->slots_.size(); i < count && i < MAX_SLOTS; i++) {
     auto *e = new_entry(this->ports_, this->config_.default_port_power);
     e->slot = i;
@@ -39,11 +39,11 @@ void UsbHubComponent::set_slot_count(uint16_t count) {
   }
 }
 
-PortEntry *UsbHubComponent::get_slot(uint16_t index) {
+PortEntry *UsbHubPowerComponent::get_slot(uint16_t index) {
   return index < this->slots_.size() ? this->slots_[index] : nullptr;
 }
 
-void UsbHubComponent::set_slot_order(uint16_t index, const char *location, uint8_t port) {
+void UsbHubPowerComponent::set_slot_order(uint16_t index, const char *location, uint8_t port) {
   PortEntry *e = this->get_slot(index);
   if (e == nullptr)
     return;
@@ -53,13 +53,13 @@ void UsbHubComponent::set_slot_order(uint16_t index, const char *location, uint8
 }
 
 #ifdef USE_SWITCH
-void UsbHubComponent::add_switch(UsbHubSwitch *sw, PortEntry *entry) {
+void UsbHubPowerComponent::add_switch(UsbHubPowerSwitch *sw, PortEntry *entry) {
   entry->power_switch = sw;
   sw->set_parent(this, entry);
 }
 #endif
 
-void UsbHubComponent::setup() {
+void UsbHubPowerComponent::setup() {
 #ifdef USE_SWITCH
   // Restore switch states first: they decide how the hub ports are powered on attach.
   for (auto *e : this->ports_) {
@@ -71,7 +71,8 @@ void UsbHubComponent::setup() {
     uint32_t root_id = 0;
     ChipRule rule = CHIPS_SAME_MODEL;
     if (!this->slots_fixed_) {
-      // Keyed by the slot count: a different `ports:` value does not reuse an old mapping.
+      // Keyed by the slot count: a different `ports:` value does not reuse an old mapping. The key keeps
+      // the component's earlier name (usbhub), so mappings saved before the rename stay valid.
       this->slots_pref_ =
           global_preferences->make_preference<SavedSlots>(fnv1_hash("usbhub_slots") ^ this->slots_.size(), true);
       // Restore the learned mapping, so ports get their switch state as soon as the hub appears.
@@ -101,7 +102,7 @@ void UsbHubComponent::setup() {
     this->publish_entry_(e);
 }
 
-void UsbHubComponent::loop() {
+void UsbHubPowerComponent::loop() {
   std::vector<SlotLocation> learned;
   uint32_t root_id;
   ChipRule rule;
@@ -135,7 +136,7 @@ void UsbHubComponent::loop() {
     this->publish_entry_(e);
 }
 
-void UsbHubComponent::publish_entry_(PortEntry *e) {
+void UsbHubPowerComponent::publish_entry_(PortEntry *e) {
   bool present;
   uint16_t status;
   char device[DESC_LEN];
@@ -170,7 +171,7 @@ void UsbHubComponent::publish_entry_(PortEntry *e) {
 #endif
 }
 
-void UsbHubComponent::describe_(const PortEntry *entry, char *out, size_t len) {
+void UsbHubPowerComponent::describe_(const PortEntry *entry, char *out, size_t len) {
   char location[LOC_LEN];
   uint8_t port;
   this->bus_.read_location(entry, location, &port);
@@ -184,14 +185,14 @@ void UsbHubComponent::describe_(const PortEntry *entry, char *out, size_t len) {
   }
 }
 
-void UsbHubComponent::set_power(PortEntry *entry, bool on) {
+void UsbHubPowerComponent::set_power(PortEntry *entry, bool on) {
   if (entry == nullptr)
     return;
   this->cancel_timeout(entry->timeout_id);  // a pending power cycle must not undo this
   this->bus_.request_power(entry, on);
 }
 
-void UsbHubComponent::power_cycle(PortEntry *entry, uint32_t off_ms) {
+void UsbHubPowerComponent::power_cycle(PortEntry *entry, uint32_t off_ms) {
   if (entry == nullptr)
     return;
   char what[64];
@@ -207,7 +208,7 @@ void UsbHubComponent::power_cycle(PortEntry *entry, uint32_t off_ms) {
   this->set_timeout(entry->timeout_id, off_ms, [this, entry]() { this->bus_.request_power(entry, true, true); });
 }
 
-void UsbHubComponent::relearn() {
+void UsbHubPowerComponent::relearn() {
   if (this->slots_.empty())
     return;
   if (!this->slots_fixed_) {
@@ -221,7 +222,7 @@ void UsbHubComponent::relearn() {
 // The topology report is longer than one log message: it is logged in pieces that fit the logger
 // buffer, one per loop() call. Each piece starts on a new line, so only its first line carries the
 // log prefix.
-void UsbHubComponent::log_report_(bool config_level) {
+void UsbHubPowerComponent::log_report_(bool config_level) {
   std::string report = this->bus_.topology_report();
   if (report.empty()) {
     if (config_level)
@@ -234,7 +235,7 @@ void UsbHubComponent::log_report_(bool config_level) {
   this->report_config_level_ = config_level;
 }
 
-void UsbHubComponent::log_report_piece_() {
+void UsbHubPowerComponent::log_report_piece_() {
   const std::string &report = this->report_out_;
   if (this->report_pos_ >= report.size()) {
     if (!report.empty())
@@ -252,7 +253,7 @@ void UsbHubComponent::log_report_piece_() {
     size_t block_end = report.find(REPORT_BREAK, this->report_pos_);
     if (block_end != std::string::npos && block_end - this->report_pos_ > max_piece && !this->hint_logged_) {
       ESP_LOGW(TAG, "The config below is longer than one log message, so log prefixes split it: drop the "
-                    "[I][usbhub] lines when copying, or set 'logger: tx_buffer_size: 2048'");
+                    "[I][usb_hub_power] lines when copying, or set 'logger: tx_buffer_size: 2048'");
       this->hint_logged_ = true;
     }
   }
@@ -282,9 +283,9 @@ void UsbHubComponent::log_report_piece_() {
   this->report_pos_ = end;
 }
 
-void UsbHubComponent::dump_config() {
+void UsbHubPowerComponent::dump_config() {
   ESP_LOGCONFIG(TAG,
-                "usbhub:\n"
+                "usb_hub_power:\n"
                 "  Scan interval: %" PRIu32 " ms\n"
                 "  Control timeout: %" PRIu32 " ms\n"
                 "  Configure devices: %s\n"
@@ -307,12 +308,12 @@ void UsbHubComponent::dump_config() {
 }
 
 #ifdef USE_SWITCH
-void UsbHubSwitch::write_state(bool state) {
+void UsbHubPowerSwitch::write_state(bool state) {
   this->parent_->set_power(this->entry_, state);
   this->publish_state(state);
 }
 #endif
 
-}  // namespace esphome::usbhub
+}  // namespace esphome::usb_hub_power
 
 #endif  // USE_ESP32

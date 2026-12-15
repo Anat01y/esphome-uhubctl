@@ -6,7 +6,7 @@ from esphome.const import CONF_PORT
 from . import (
     CONF_LOCATION,
     CONF_OFF_TIME,
-    CONF_USBHUB_ID,
+    CONF_USB_HUB_POWER_ID,
     CYCLE_BUTTON_SCHEMA,
     PORT_SCHEMA,
 )
@@ -21,6 +21,6 @@ CONFIG_SCHEMA = CYCLE_BUTTON_SCHEMA.extend(PORT_SCHEMA).extend(
 
 async def to_code(config):
     var = await button.new_button(config)
-    hub = await cg.get_variable(config[CONF_USBHUB_ID])
+    hub = await cg.get_variable(config[CONF_USB_HUB_POWER_ID])
     cg.add(var.set_entry(hub, hub.get_port(config[CONF_LOCATION], config[CONF_PORT])))
     cg.add(var.set_off_time(config[CONF_OFF_TIME]))

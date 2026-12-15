@@ -16,7 +16,8 @@
 
 #include "esp_idf_version.h"
 #if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(5, 5, 6) || ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 6, 0)
-#error "usbhub uses private ESP-IDF USB headers bundled from ESP-IDF 5.5.6; build with ESP-IDF 5.5.6 or a later 5.5.x"
+#error \
+    "usb_hub_power uses private ESP-IDF USB headers bundled from ESP-IDF 5.5.6; build with ESP-IDF 5.5.6 or a later 5.5.x"
 #endif
 
 // Private ESP-IDF USB headers, copied unchanged from ESP-IDF v5.5.6 components/usb/private_include
@@ -24,9 +25,9 @@
 #include "hcd.h"
 #include "usb_private.h"
 
-namespace esphome::usbhub {
+namespace esphome::usb_hub_power {
 
-static const char *const TAG = "usbhub.bus";
+static const char *const TAG = "usb_hub_power.bus";
 
 // bRequest
 static constexpr uint8_t REQ_GET_STATUS = 0x00;
@@ -173,7 +174,7 @@ esp_err_t UsbBus::start(const Config &config, std::vector<WatchedPort *> watched
   if (err != ESP_OK)
     return err;
 
-  if (xTaskCreate(task_trampoline, "usbhub", 6144, this, 5, &this->task_) != pdPASS) {
+  if (xTaskCreate(task_trampoline, "usb_hub_power", 6144, this, 5, &this->task_) != pdPASS) {
     this->task_ = nullptr;
     return ESP_ERR_NO_MEM;
   }
@@ -1062,14 +1063,15 @@ void UsbBus::build_report_() {
     walk(root);
 
     // Config blocks for copying. REPORT_BREAK keeps each block in a log message of its own, so
-    // no log prefix lands inside the YAML (see UsbHubComponent::log_report_piece_()).
+    // no log prefix lands inside the YAML (see UsbHubPowerComponent::log_report_piece_()).
     if (this->slots_.empty()) {
       append(r, "Config for these %u ports. Automatic: entities for every port:\n",
              static_cast<unsigned>(ports.size()));
-      append(r, "%cusbhub:\n  ports: %u\n%c", REPORT_BREAK, static_cast<unsigned>(ports.size()), REPORT_BREAK);
+      append(r, "%cusb_hub_power:\n  ports: %u\n%c", REPORT_BREAK, static_cast<unsigned>(ports.size()), REPORT_BREAK);
       r += "Or manual: one package per port (renumber n to match the hub's labels):\n";
       r += REPORT_BREAK;
-      r += "usbhub:\n\npackages:\n  usb_ports:\n    url: https://github.com/Anat01y/esphome-uhubctl\n    files:\n";
+      r += "usb_hub_power:\n\npackages:\n  usb_ports:\n    url: https://github.com/Anat01y/esphome-uhubctl\n    "
+           "files:\n";
       for (size_t i = 0; i < ports.size(); i++) {
         append(r, "      - { path: examples/usb-port.yaml, vars: { n: \"%0*u\", location: \"%s\", port: %u } }\n",
                width, static_cast<unsigned>(i + 1), ports[i].location, ports[i].port);
@@ -1083,7 +1085,7 @@ void UsbBus::build_report_() {
     } else {
       r += "Port mapping (learned). To fix it in YAML, e.g. in the order of the hub's labels:\n";
       r += REPORT_BREAK;
-      append(r, "usbhub:\n  ports: %u\n  order: [", static_cast<unsigned>(this->slots_.size()));
+      append(r, "usb_hub_power:\n  ports: %u\n  order: [", static_cast<unsigned>(this->slots_.size()));
       for (size_t i = 0; i < this->slots_.size(); i++) {
         const WatchedPort *w = this->slots_[i];
         if (i % 4 == 0 && i != 0)
@@ -1130,6 +1132,6 @@ void UsbBus::publish_snapshot_() {
     this->generation_.fetch_add(1);
 }
 
-}  // namespace esphome::usbhub
+}  // namespace esphome::usb_hub_power
 
 #endif  // USE_ESP32

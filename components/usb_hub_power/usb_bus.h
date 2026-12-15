@@ -14,7 +14,7 @@
 
 #include "esp_err.h"
 
-namespace esphome::usbhub {
+namespace esphome::usb_hub_power {
 
 static constexpr int MAX_PORTS = 14;  // uhubctl's limit
 static constexpr int MAX_DEVICES = 32;
@@ -34,7 +34,7 @@ static constexpr uint16_t PORT_STAT_LOW_SPEED = 0x0200;
 static constexpr uint16_t PORT_STAT_HIGH_SPEED = 0x0400;
 
 /// A hub port that entities refer to, by uhubctl location ("1-1.3") and port number.
-/// Owned by UsbHubComponent; the bus task fills the state fields under the snapshot lock.
+/// Owned by UsbHubPowerComponent; the bus task fills the state fields under the snapshot lock.
 struct WatchedPort {
   // Fixed before start() for ports from YAML. For automatic-mode slots the bus task writes them
   // under the snapshot lock when it maps the slot ("" = not mapped yet).
@@ -200,6 +200,6 @@ class UsbBus {
   bool addr_used_[128]{};
 };
 
-}  // namespace esphome::usbhub
+}  // namespace esphome::usb_hub_power
 
 #endif  // USE_ESP32

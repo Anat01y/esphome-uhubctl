@@ -1,24 +1,24 @@
 # All entities for one hub port. Used from 16-port-hub-manual.yaml (or a generated config) with vars: n, location, port.
 switch:
-  - platform: usbhub
+  - platform: usb_hub_power
     name: "USB ${n} power"
     location: "${location}"
     port: ${port}
 
 binary_sensor:
-  - platform: usbhub
+  - platform: usb_hub_power
     name: "USB ${n} connected"
     location: "${location}"
     port: ${port}
 
 text_sensor:
-  - platform: usbhub
+  - platform: usb_hub_power
     name: "USB ${n} device"
     location: "${location}"
     port: ${port}
 
 button:
-  - platform: usbhub
+  - platform: usb_hub_power
     name: "USB ${n} power cycle"
     location: "${location}"
     port: ${port}

@@ -24,12 +24,12 @@
 #include "esphome/components/button/button.h"
 #endif
 
-namespace esphome::usbhub {
+namespace esphome::usb_hub_power {
 
-class UsbHubComponent;
+class UsbHubPowerComponent;
 
 #ifdef USE_SWITCH
-class UsbHubSwitch;
+class UsbHubPowerSwitch;
 #endif
 
 /// One hub port with the entities attached to it: a port from YAML (location + port), or in
@@ -37,7 +37,7 @@ class UsbHubSwitch;
 struct PortEntry : WatchedPort {
   uint32_t timeout_id{0};  // scheduler id for this port's power cycle
 #ifdef USE_SWITCH
-  UsbHubSwitch *power_switch{nullptr};
+  UsbHubPowerSwitch *power_switch{nullptr};
 #endif
 #ifdef USE_BINARY_SENSOR
   binary_sensor::BinarySensor *connected_sensor{nullptr};
@@ -48,7 +48,7 @@ struct PortEntry : WatchedPort {
 };
 
 /// Controls per-port power of USB hubs on the ESP32-S2/S3 OTG port, like uhubctl.
-class UsbHubComponent : public Component {
+class UsbHubPowerComponent : public Component {
  public:
   void setup() override;
   void loop() override;
@@ -72,7 +72,7 @@ class UsbHubComponent : public Component {
   void set_slot_order(uint16_t index, const char *location, uint8_t port);
 
 #ifdef USE_SWITCH
-  void add_switch(UsbHubSwitch *sw, PortEntry *entry);
+  void add_switch(UsbHubPowerSwitch *sw, PortEntry *entry);
 #endif
 #ifdef USE_BINARY_SENSOR
   void add_connected_sensor(binary_sensor::BinarySensor *sens, PortEntry *entry) { entry->connected_sensor = sens; }
@@ -119,9 +119,9 @@ class UsbHubComponent : public Component {
 };
 
 #ifdef USE_SWITCH
-class UsbHubSwitch : public switch_::Switch {
+class UsbHubPowerSwitch : public switch_::Switch {
  public:
-  void set_parent(UsbHubComponent *parent, PortEntry *entry) {
+  void set_parent(UsbHubPowerComponent *parent, PortEntry *entry) {
     this->parent_ = parent;
     this->entry_ = entry;
   }
@@ -129,15 +129,15 @@ class UsbHubSwitch : public switch_::Switch {
  protected:
   void write_state(bool state) override;
 
-  UsbHubComponent *parent_{nullptr};
+  UsbHubPowerComponent *parent_{nullptr};
   PortEntry *entry_{nullptr};
 };
 #endif
 
 #ifdef USE_BUTTON
-class UsbHubCycleButton : public button::Button {
+class UsbHubPowerCycleButton : public button::Button {
  public:
-  void set_entry(UsbHubComponent *parent, PortEntry *entry) {
+  void set_entry(UsbHubPowerComponent *parent, PortEntry *entry) {
     this->parent_ = parent;
     this->entry_ = entry;
   }
@@ -146,22 +146,22 @@ class UsbHubCycleButton : public button::Button {
  protected:
   void press_action() override { this->parent_->power_cycle(this->entry_, this->off_time_ms_); }
 
-  UsbHubComponent *parent_{nullptr};
+  UsbHubPowerComponent *parent_{nullptr};
   PortEntry *entry_{nullptr};
   uint32_t off_time_ms_{2000};
 };
 
-class UsbHubRelearnButton : public button::Button {
+class UsbHubPowerRelearnButton : public button::Button {
  public:
-  void set_parent(UsbHubComponent *parent) { this->parent_ = parent; }
+  void set_parent(UsbHubPowerComponent *parent) { this->parent_ = parent; }
 
  protected:
   void press_action() override { this->parent_->relearn(); }
 
-  UsbHubComponent *parent_{nullptr};
+  UsbHubPowerComponent *parent_{nullptr};
 };
 #endif
 
-}  // namespace esphome::usbhub
+}  // namespace esphome::usb_hub_power
 
 #endif  // USE_ESP32
