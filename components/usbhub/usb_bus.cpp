@@ -3,8 +3,10 @@
 #include "usb_bus.h"
 
 #include <cctype>
+#include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 
 #include "esp_intr_alloc.h"
 #include "esp_private/usb_phy.h"
@@ -14,7 +16,7 @@
 
 #include "esp_idf_version.h"
 #if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(5, 5, 6) || ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 6, 0)
-#error "uhubctl uses private ESP-IDF USB headers bundled from ESP-IDF 5.5.6; build with ESP-IDF 5.5.6 or a later 5.5.x"
+#error "usbhub uses private ESP-IDF USB headers bundled from ESP-IDF 5.5.6; build with ESP-IDF 5.5.6 or a later 5.5.x"
 #endif
 
 // Private ESP-IDF USB headers, copied unchanged from ESP-IDF v5.5.6 components/usb/private_include
@@ -22,9 +24,9 @@
 #include "hcd.h"
 #include "usb_private.h"
 
-namespace esphome::uhubctl {
+namespace esphome::usbhub {
 
-static const char *const TAG = "uhubctl.bus";
+static const char *const TAG = "usbhub.bus";
 
 // bRequest
 static constexpr uint8_t REQ_GET_STATUS = 0x00;
@@ -62,7 +64,10 @@ static constexpr uint8_t USB_DT_HUB = 0x29;
 static constexpr uint16_t XFER_DATA_MAX = 255;
 static constexpr uint8_t ENUM_MAX_TRIES = 5;
 static constexpr uint32_t ROOT_SLOW_RETRY_MS = 10000;  // root device retry after ENUM_MAX_TRIES failures
-static constexpr uint8_t HUB_MAX_FAILS = 3;            // failed scans in a row before a hub is re-enumerated
+static constexpr uint8_t HUB_MAX_FAILS = 3;
+static constexpr uint32_t SETTLE_MS = 2000;
+// In the topology report: start a new log message here (usb_bus.h REPORT_BREAK).  // quiet time before a topology
+// change is reported / learned            // failed scans in a row before a hub is re-enumerated
 
 // Logical Power Switching Mode (wHubCharacteristics bits 0-1)
 static constexpr int LPSM_GANGED = 0;
@@ -83,9 +88,11 @@ struct UsbBus::Node {
   uint8_t fail_count;                   // scans in a row in which the hub did not answer
   uint16_t port_status[MAX_PORTS + 1];  // last GET_STATUS result per port
   int nports;
+  uint16_t vid;
+  uint16_t pid;
   int lpsm;
   uint16_t pwr_on_2_good_ms;
-  char location[32];
+  char location[LOC_LEN];
   char description[DESC_LEN];
 };
 
@@ -166,7 +173,7 @@ esp_err_t UsbBus::start(const Config &config, std::vector<WatchedPort *> watched
   if (err != ESP_OK)
     return err;
 
-  if (xTaskCreate(task_trampoline, "uhubctl", 6144, this, 5, &this->task_) != pdPASS) {
+  if (xTaskCreate(task_trampoline, "usbhub", 6144, this, 5, &this->task_) != pdPASS) {
     this->task_ = nullptr;
     return ESP_ERR_NO_MEM;
   }
@@ -180,7 +187,57 @@ void UsbBus::request_power(WatchedPort *port, bool on, bool transient) {
     return;  // not started yet: applied when the hub is enumerated
   Command cmd{Command::SET_POWER, on, port};
   if (xQueueSend(this->queue_, &cmd, pdMS_TO_TICKS(50)) != pdTRUE)
-    ESP_LOGW(TAG, "Command queue full, dropped power request for %s port %u", port->location.c_str(), port->port);
+    ESP_LOGW(TAG, "Command queue full, dropped power request for %s port %u", port->location, port->port);
+}
+
+void UsbBus::read_location(const WatchedPort *port, char *location, uint8_t *port_number) {
+  xSemaphoreTake(this->snapshot_lock_, portMAX_DELAY);
+  memcpy(location, port->location, LOC_LEN);
+  *port_number = port->port;
+  xSemaphoreGive(this->snapshot_lock_);
+}
+
+void UsbBus::set_slots(std::vector<WatchedPort *> slots, bool fixed, uint32_t root_id) {
+  this->slots_ = std::move(slots);
+  this->slots_fixed_ = fixed;
+  this->slots_root_id_ = root_id;
+  this->slots_mapped_ = !this->slots_.empty();
+  for (auto *w : this->slots_) {
+    if (w->location[0] == '\0')
+      this->slots_mapped_ = false;
+  }
+}
+
+void UsbBus::request_relearn() {
+  if (this->queue_ == nullptr)
+    return;
+  Command cmd{Command::RELEARN, false, nullptr};
+  xQueueSend(this->queue_, &cmd, pdMS_TO_TICKS(50));
+}
+
+bool UsbBus::take_learned_mapping(std::vector<SlotLocation> *out, uint32_t *root_id) {
+  xSemaphoreTake(this->snapshot_lock_, portMAX_DELAY);
+  bool pending = this->learned_pending_;
+  if (pending) {
+    this->learned_pending_ = false;
+    out->clear();
+    for (auto *w : this->slots_) {
+      SlotLocation sl{};
+      memcpy(sl.location, w->location, LOC_LEN);
+      sl.port = w->port;
+      out->push_back(sl);
+    }
+    *root_id = this->slots_root_id_;
+  }
+  xSemaphoreGive(this->snapshot_lock_);
+  return pending;
+}
+
+std::string UsbBus::topology_report() {
+  xSemaphoreTake(this->snapshot_lock_, portMAX_DELAY);
+  std::string copy = this->report_;
+  xSemaphoreGive(this->snapshot_lock_);
+  return copy;
 }
 
 void UsbBus::read(const WatchedPort *port, bool *hub_present, uint16_t *status, char *device, size_t len) {
@@ -205,14 +262,26 @@ void UsbBus::task_loop_() {
     this->root_handle_events_();
     this->root_retry_();
     this->scan_();
+    this->settle_();
     this->publish_snapshot_();
   }
 }
 
 void UsbBus::handle_command_(const Command &cmd) {
+  if (cmd.type == Command::RELEARN) {
+    if (this->slots_fixed_) {
+      ESP_LOGW(TAG, "The port order is set in YAML (order:), nothing to learn");
+      return;
+    }
+    ESP_LOGI(TAG, "Learning the port mapping again once the hub has settled");
+    this->clear_slots_();
+    return;
+  }
   if (cmd.type != Command::SET_POWER)
     return;  // ROOT_EVENT: handled by root_handle_events_() after the drain
-  int idx = this->find_by_location_(cmd.port->location.c_str());
+  if (cmd.port->location[0] == '\0')
+    return;  // automatic slot not mapped yet; desired_on is applied when it is
+  int idx = this->find_by_location_(cmd.port->location);
   if (idx < 0)
     return;  // hub absent; desired_on is applied when it appears
   Node &hub = this->nodes_[idx];
@@ -355,6 +424,7 @@ void UsbBus::remove_(int idx) {
       this->remove_(n.child[p]);
   }
   ESP_LOGI(TAG, "Detached: %s", n.location);
+  this->topology_changed_(n.is_hub);
   if (n.parent >= 0)
     this->nodes_[n.parent].child[n.parent_port] = -1;
   this->addr_used_[n.addr] = false;
@@ -399,9 +469,11 @@ void UsbBus::read_string_(const Node &n, uint8_t index, uint16_t langid, char *o
 void UsbBus::apply_initial_power_(Node &hub) {
   uint16_t mask = 0;
   for (int p = 1; p <= hub.nports; p++) {
-    bool on = this->config_.default_port_power;
+    // Ports nobody asked about: default_port_power. In automatic mode they stay on, since they
+    // may lead to the hub's other chips.
+    bool on = this->slots_.empty() ? this->config_.default_port_power : true;
     for (auto *w : this->watched_) {
-      if (w->port == p && w->location == hub.location)
+      if (w->port == p && strcmp(w->location, hub.location) == 0)
         on = w->desired_on.load();
     }
     if (hub.lpsm == LPSM_NONE)
@@ -485,6 +557,8 @@ int UsbBus::enumerate_(int parent, uint8_t port) {
   }
 
   n.is_hub = dd.bDeviceClass == USB_CLASS_HUB;
+  n.vid = dd.idVendor;
+  n.pid = dd.idProduct;
   if (n.is_hub || this->config_.configure_devices) {
     uint8_t cfg_value = 1;
     rc = this->dev_ctrl_(n, RT_STD_DEV_IN, REQ_GET_DESCRIPTOR, USB_B_DESCRIPTOR_TYPE_CONFIGURATION << 8, 0, buf, 9);
@@ -528,6 +602,12 @@ int UsbBus::enumerate_(int parent, uint8_t port) {
   if (parent >= 0)
     this->nodes_[parent].child[port] = idx;
   ESP_LOGI(TAG, "Attached: %s [%s]", n.location, n.description);
+  this->topology_changed_(n.is_hub);
+  if (parent < 0 && n.is_hub && !this->slots_.empty() && !this->slots_fixed_ && this->slots_mapped_ &&
+      this->slots_root_id_ != 0 && this->node_id_(idx) != this->slots_root_id_) {
+    ESP_LOGW(TAG, "A different hub is attached (%04x:%04x): learning the port mapping again", n.vid, n.pid);
+    this->clear_slots_();
+  }
   if (n.is_hub)
     this->apply_initial_power_(n);
   return idx;
@@ -731,11 +811,229 @@ void UsbBus::scan_() {
   }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Topology: the hub's own chips, automatic slot mapping and the report
+// ---------------------------------------------------------------------------------------------
+
+uint32_t UsbBus::node_id_(int idx) const {
+  return (static_cast<uint32_t>(this->nodes_[idx].vid) << 16) | this->nodes_[idx].pid;
+}
+
+int UsbBus::root_node_() const {
+  for (int i = 0; i < MAX_DEVICES; i++) {
+    if (this->nodes_[i].used && this->nodes_[i].parent < 0)
+      return i;
+  }
+  return -1;
+}
+
+// A chip of the hub on the USB port: that hub, and hubs of the same model chained below it.
+// Multi-port hubs (7, 10, 16 ports) are several hub chips in one case, linked by internal ports.
+bool UsbBus::is_chip_(int idx) const {
+  const Node &n = this->nodes_[idx];
+  if (!n.used || !n.is_hub)
+    return false;
+  if (n.parent < 0)
+    return true;
+  int root = this->root_node_();
+  return root >= 0 && this->node_id_(idx) == this->node_id_(root) && this->is_chip_(n.parent);
+}
+
+// Ports of the hub for devices, in tree order: a chip's ports 1..n, descending into internal links.
+void UsbBus::collect_ports_(int hub, std::vector<SlotLocation> *out) const {
+  const Node &h = this->nodes_[hub];
+  for (int p = 1; p <= h.nports; p++) {
+    int c = h.child[p];
+    if (c >= 0 && this->is_chip_(c)) {
+      this->collect_ports_(c, out);
+    } else {
+      SlotLocation sl{};
+      snprintf(sl.location, sizeof(sl.location), "%s", h.location);
+      sl.port = p;
+      out->push_back(sl);
+    }
+  }
+}
+
+void UsbBus::topology_changed_(bool hubs) {
+  this->topo_dirty_ = true;
+  this->topo_changed_at_ = xTaskGetTickCount();
+  if (hubs)
+    this->topo_hubs_changed_ = true;
+}
+
+void UsbBus::clear_slots_() {
+  xSemaphoreTake(this->snapshot_lock_, portMAX_DELAY);
+  for (auto *w : this->slots_) {
+    w->location[0] = '\0';
+    w->port = 0;
+  }
+  xSemaphoreGive(this->snapshot_lock_);
+  this->slots_mapped_ = false;
+  this->topology_changed_(true);
+}
+
+// Once the tree has been quiet for SETTLE_MS: learn the slot mapping if needed, rebuild the report.
+void UsbBus::settle_() {
+  if (!this->topo_dirty_ || xTaskGetTickCount() - this->topo_changed_at_ < pdMS_TO_TICKS(SETTLE_MS))
+    return;
+  this->topo_dirty_ = false;
+  if (!this->slots_.empty() && !this->slots_mapped_)
+    this->learn_slots_();
+  this->build_report_();
+}
+
+void UsbBus::learn_slots_() {
+  int root = this->root_node_();
+  if (root < 0 || !this->nodes_[root].is_hub)
+    return;
+  std::vector<SlotLocation> ports;
+  this->collect_ports_(root, &ports);
+  if (ports.size() != this->slots_.size()) {
+    ESP_LOGW(TAG,
+             "Found %u ports for devices on the hub, but 'ports: %u' is configured: ports are not mapped. "
+             "Check the ports value, or set the mapping with 'order:' (see the topology report).",
+             static_cast<unsigned>(ports.size()), static_cast<unsigned>(this->slots_.size()));
+    return;
+  }
+  xSemaphoreTake(this->snapshot_lock_, portMAX_DELAY);
+  for (size_t i = 0; i < ports.size(); i++) {
+    memcpy(this->slots_[i]->location, ports[i].location, LOC_LEN);
+    this->slots_[i]->port = ports[i].port;
+  }
+  this->learned_pending_ = true;
+  xSemaphoreGive(this->snapshot_lock_);
+  this->slots_mapped_ = true;
+  this->slots_root_id_ = this->node_id_(root);
+  this->topo_hubs_changed_ = true;  // report the new mapping
+  ESP_LOGI(TAG, "Learned the port mapping: %u ports", static_cast<unsigned>(ports.size()));
+
+  // Until now the ports were powered by default: apply what each slot's switch asks for.
+  for (auto *w : this->slots_) {
+    int idx = this->find_by_location_(w->location);
+    if (idx < 0)
+      continue;
+    Node &h = this->nodes_[idx];
+    bool want = w->desired_on.load();
+    bool have = (h.port_status[w->port] & PORT_STAT_POWER) != 0;
+    if (want == have || h.lpsm == LPSM_NONE)
+      continue;
+    this->port_feature_(h, w->port, want, FEAT_PORT_POWER);
+    uint16_t st;
+    if (this->port_status_(h, w->port, &st, nullptr) == ESP_OK)
+      h.port_status[w->port] = st;
+  }
+}
+
+static void append(std::string &out, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void append(std::string &out, const char *fmt, ...) {
+  char line[DESC_LEN + 64];
+  va_list args;
+  va_start(args, fmt);
+  vsnprintf(line, sizeof(line), fmt, args);
+  va_end(args);
+  out += line;
+}
+
+// The hub tree and a config for it. Read by the component and logged in pieces.
+void UsbBus::build_report_() {
+  std::string r;
+  int root = this->root_node_();
+  if (root < 0 || !this->nodes_[root].is_hub) {
+    r = root < 0 ? "USB topology: nothing on the USB port\n"
+                 : "USB topology: the device on the USB port is not a hub\n";
+  } else {
+    std::vector<SlotLocation> ports;
+    this->collect_ports_(root, &ports);
+    int chips = 0;
+    for (int i = 0; i < MAX_DEVICES; i++)
+      chips += this->is_chip_(i) ? 1 : 0;
+    const int width = (this->slots_.size() >= 10 || (this->slots_.empty() && ports.size() >= 10)) ? 2 : 1;
+    append(r, "USB topology: %d hub chip%s, %u ports for devices\n", chips, chips == 1 ? "" : "s",
+           static_cast<unsigned>(ports.size()));
+
+    // Tree, hubs in depth-first order.
+    std::function<void(int)> walk = [&](int hub) {
+      const Node &h = this->nodes_[hub];
+      append(r, "%s  %s%s\n", h.location, h.description, this->is_chip_(hub) ? "" : "  (external hub)");
+      for (int p = 1; p <= h.nports; p++) {
+        int c = h.child[p];
+        uint16_t st = h.port_status[p];
+        char slot[16] = "";
+        for (auto *w : this->slots_) {
+          if (w->port == p && strcmp(w->location, h.location) == 0)
+            snprintf(slot, sizeof(slot), "USB %0*d ", width, w->slot + 1);
+        }
+        if (c >= 0 && this->is_chip_(c)) {
+          append(r, "  port %d: hub chip %s (internal link)\n", p, this->nodes_[c].location);
+        } else if (c >= 0) {
+          append(r, "  port %d: %s%s\n", p, slot, this->nodes_[c].description);
+        } else {
+          append(r, "  port %d: %s%s\n", p, slot,
+                 !(st & PORT_STAT_POWER)       ? "off"
+                 : (st & PORT_STAT_CONNECTION) ? "connected (not identified)"
+                                               : "empty");
+        }
+      }
+      for (int p = 1; p <= h.nports; p++) {
+        if (h.child[p] >= 0 && this->nodes_[h.child[p]].is_hub)
+          walk(h.child[p]);
+      }
+    };
+    walk(root);
+
+    // Config blocks for copying. REPORT_BREAK keeps each block in a log message of its own, so
+    // no log prefix lands inside the YAML (see UsbHubComponent::log_report_piece_()).
+    if (this->slots_.empty()) {
+      append(r, "Config for these %u ports. Automatic: entities for every port:\n",
+             static_cast<unsigned>(ports.size()));
+      append(r, "%cusbhub:\n  ports: %u\n%c", REPORT_BREAK, static_cast<unsigned>(ports.size()), REPORT_BREAK);
+      r += "Or manual: one package per port (renumber n to match the hub's labels):\n";
+      r += REPORT_BREAK;
+      r += "usbhub:\n\npackages:\n  usb_ports:\n    url: https://github.com/Anat01y/esphome-uhubctl\n    files:\n";
+      for (size_t i = 0; i < ports.size(); i++) {
+        append(r, "      - { path: examples/usb-port.yaml, vars: { n: \"%0*u\", location: \"%s\", port: %u } }\n",
+               width, static_cast<unsigned>(i + 1), ports[i].location, ports[i].port);
+      }
+      r += REPORT_BREAK;
+    } else if (!this->slots_mapped_) {
+      append(r, "Ports are not mapped yet (ports: %u, found %u)\n", static_cast<unsigned>(this->slots_.size()),
+             static_cast<unsigned>(ports.size()));
+    } else if (this->slots_fixed_) {
+      r += "Port mapping is set in YAML (order)\n";
+    } else {
+      r += "Port mapping (learned). To fix it in YAML, e.g. in the order of the hub's labels:\n";
+      r += REPORT_BREAK;
+      append(r, "usbhub:\n  ports: %u\n  order: [", static_cast<unsigned>(this->slots_.size()));
+      for (size_t i = 0; i < this->slots_.size(); i++) {
+        const WatchedPort *w = this->slots_[i];
+        if (i % 4 == 0 && i != 0)
+          append(r, "    # USB %0*u-%0*u\n          ", width, static_cast<unsigned>(i - 3), width,
+                 static_cast<unsigned>(i));
+        append(r, "\"%s:%u\"%s", w->location, w->port, i + 1 < this->slots_.size() ? ", " : "]");
+      }
+      size_t last = (this->slots_.size() - 1) / 4 * 4;
+      append(r, "    # USB %0*u-%0*u\n", width, static_cast<unsigned>(last + 1), width,
+             static_cast<unsigned>(this->slots_.size()));
+      r += REPORT_BREAK;
+    }
+  }
+
+  xSemaphoreTake(this->snapshot_lock_, portMAX_DELAY);
+  bool changed = r != this->report_;
+  if (changed)
+    this->report_ = std::move(r);
+  xSemaphoreGive(this->snapshot_lock_);
+  if (changed && this->topo_hubs_changed_)
+    this->topology_generation_.fetch_add(1);
+  this->topo_hubs_changed_ = false;
+}
+
 void UsbBus::publish_snapshot_() {
   bool changed = false;
   xSemaphoreTake(this->snapshot_lock_, portMAX_DELAY);
   for (auto *w : this->watched_) {
-    int idx = this->find_by_location_(w->location.c_str());
+    int idx = w->location[0] != '\0' ? this->find_by_location_(w->location) : -1;
     bool present = idx >= 0 && w->port <= this->nodes_[idx].nports;
     uint16_t status = present ? this->nodes_[idx].port_status[w->port] : 0;
     const char *device = "";
@@ -753,6 +1051,6 @@ void UsbBus::publish_snapshot_() {
     this->generation_.fetch_add(1);
 }
 
-}  // namespace esphome::uhubctl
+}  // namespace esphome::usbhub
 
 #endif  // USE_ESP32

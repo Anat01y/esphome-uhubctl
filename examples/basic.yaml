@@ -10,6 +10,7 @@ esp32:
 
 logger:
   hardware_uart: UART0   # the USB OTG port is used by the hub
+  tx_buffer_size: 2048  # room for the generated config in one log message
 
 api:
 ota:
@@ -21,30 +22,30 @@ wifi:
 
 external_components:
   - source: github://Anat01y/esphome-uhubctl
-    components: [uhubctl]
+    components: [usbhub]
 
-uhubctl:
+usbhub:
 
 switch:
-  - platform: uhubctl
+  - platform: usbhub
     name: "USB 1 power"
     location: "1-1"
     port: 1
 
 binary_sensor:
-  - platform: uhubctl
+  - platform: usbhub
     name: "USB 1 connected"
     location: "1-1"
     port: 1
 
 text_sensor:
-  - platform: uhubctl
+  - platform: usbhub
     name: "USB 1 device"
     location: "1-1"
     port: 1
 
 button:
-  - platform: uhubctl
+  - platform: usbhub
     name: "USB 1 power cycle"
     location: "1-1"
     port: 1
