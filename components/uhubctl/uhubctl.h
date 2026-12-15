@@ -34,7 +34,6 @@ class UhubctlSwitch;
 /// One hub port referenced from YAML, with the entities attached to it.
 struct PortEntry : WatchedPort {
   uint32_t timeout_id{0};  // scheduler id for this port's power cycle
-  bool cycling{false};     // power cycle in progress: keep the switch at its saved state
 #ifdef USE_SWITCH
   UhubctlSwitch *power_switch{nullptr};
 #endif

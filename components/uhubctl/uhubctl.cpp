@@ -80,13 +80,9 @@ void UhubctlComponent::publish_entry_(PortEntry *e) {
   bool connected = present && (status & PORT_STAT_CONNECTION) && (status & PORT_STAT_POWER);
   (void) connected;
 
-#ifdef USE_SWITCH
-  if (e->power_switch != nullptr && present && !e->cycling) {
-    bool powered = (status & PORT_STAT_POWER) != 0;
-    if (powered != e->power_switch->state)
-      e->power_switch->publish_state(powered);
-  }
-#endif
+  // The switch is not published here: it shows the requested power (published by write_state), so a
+  // power cut the user did not ask for (hub over-current protection, a failed read) never becomes
+  // its saved restore state. The actual power is visible in the connected / device sensors.
 #ifdef USE_BINARY_SENSOR
   if (e->connected_sensor != nullptr)
     e->connected_sensor->publish_state(connected);
@@ -108,22 +104,21 @@ void UhubctlComponent::set_power(PortEntry *entry, bool on) {
   if (entry == nullptr)
     return;
   this->cancel_timeout(entry->timeout_id);  // a pending power cycle must not undo this
-  entry->cycling = false;
   this->bus_.request_power(entry, on);
 }
 
 void UhubctlComponent::power_cycle(PortEntry *entry, uint32_t off_ms) {
   if (entry == nullptr)
     return;
+  if (!entry->desired_on.load()) {
+    ESP_LOGI(TAG, "Hub %s port %u is switched off: not power cycling", entry->location.c_str(), entry->port);
+    return;
+  }
   ESP_LOGI(TAG, "Power cycling hub %s port %u (%" PRIu32 " ms off)", entry->location.c_str(), entry->port, off_ms);
-  // Transient: the switch (and its saved restore state) stays on while the port is briefly off.
-  entry->cycling = true;
+  // Transient requests: the requested state (switch and its saved restore state) stays as it is.
   this->bus_.request_power(entry, false, true);
-  // One timeout per port: pressing again restarts the off time.
-  this->set_timeout(entry->timeout_id, off_ms, [this, entry]() {
-    entry->cycling = false;
-    this->bus_.request_power(entry, true);
-  });
+  // One timeout per port: pressing again restarts the off time. set_power() cancels it.
+  this->set_timeout(entry->timeout_id, off_ms, [this, entry]() { this->bus_.request_power(entry, true, true); });
 }
 
 void UhubctlComponent::dump_config() {
