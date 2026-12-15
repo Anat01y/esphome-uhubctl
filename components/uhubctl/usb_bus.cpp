@@ -61,6 +61,8 @@ static constexpr uint16_t C_PORT_RESET = 0x0010;
 static constexpr uint8_t USB_DT_HUB = 0x29;
 static constexpr uint16_t XFER_DATA_MAX = 255;
 static constexpr uint8_t ENUM_MAX_TRIES = 5;
+static constexpr uint32_t ROOT_SLOW_RETRY_MS = 10000;  // root device retry after ENUM_MAX_TRIES failures
+static constexpr uint8_t HUB_MAX_FAILS = 3;            // failed scans in a row before a hub is re-enumerated
 
 // Logical Power Switching Mode (wHubCharacteristics bits 0-1)
 static constexpr int LPSM_GANGED = 0;
@@ -78,6 +80,7 @@ struct UsbBus::Node {
   uint8_t path_len;
   int8_t child[MAX_PORTS + 1];
   uint8_t enum_tries[MAX_PORTS + 1];
+  uint8_t fail_count;                   // scans in a row in which the hub did not answer
   uint16_t port_status[MAX_PORTS + 1];  // last GET_STATUS result per port
   int nports;
   int lpsm;
@@ -200,6 +203,7 @@ void UsbBus::task_loop_() {
         this->handle_command_(cmd);
     }
     this->root_handle_events_();
+    this->root_retry_();
     this->scan_();
     this->publish_snapshot_();
   }
@@ -581,15 +585,16 @@ void UsbBus::root_free_pipe_() {
   }
 }
 
-void UsbBus::root_enumerate_() {
+// Reset the root port and enumerate the device on it. Returns true on success.
+bool UsbBus::root_enumerate_() {
   hcd_port_handle_t port = as_port(this->port_hdl_);
   if (hcd_port_command(port, HCD_PORT_CMD_RESET) != ESP_OK) {
-    ESP_LOGE(TAG, "Root port reset failed");
-    return;
+    ESP_LOGW(TAG, "Root port reset failed");
+    return false;
   }
   usb_speed_t speed;
   if (hcd_port_get_speed(port, &speed) != ESP_OK)
-    return;
+    return false;
   if (this->pipe_hdl_ == nullptr) {
     hcd_pipe_config_t cfg = {};
     cfg.callback = pipe_cb;
@@ -601,14 +606,36 @@ void UsbBus::root_enumerate_() {
     esp_err_t err = hcd_pipe_alloc(port, &cfg, &pipe);
     if (err != ESP_OK) {
       ESP_LOGE(TAG, "Pipe alloc failed: %s", esp_err_to_name(err));
-      return;
+      return false;
     }
     this->pipe_hdl_ = pipe;
   }
   vTaskDelay(pdMS_TO_TICKS(20));
-  this->root_enum_failed_ = this->enumerate_(-1, 1) < 0;
-  if (this->root_enum_failed_)
-    ESP_LOGW(TAG, "Device on the USB port did not enumerate");
+  return this->enumerate_(-1, 1) >= 0;
+}
+
+// Enumerate the root device when it is attached but not (or no longer) enumerated: after a failed
+// attempt (a hub still booting), or after a hub that stopped answering was removed. Quick retries
+// first, then a slow retry for as long as it stays attached.
+void UsbBus::root_retry_() {
+  if (!this->root_connected_ || static_cast<int32_t>(xTaskGetTickCount() - this->root_retry_at_) < 0)
+    return;
+  for (int i = 0; i < MAX_DEVICES; i++) {
+    if (this->nodes_[i].used && this->nodes_[i].parent < 0)
+      return;  // enumerated
+  }
+  if (this->root_enumerate_()) {
+    this->root_enum_tries_ = 0;
+    return;
+  }
+  uint32_t delay_ms = 0;
+  if (++this->root_enum_tries_ >= ENUM_MAX_TRIES) {
+    delay_ms = ROOT_SLOW_RETRY_MS;
+    if (this->root_enum_tries_ == ENUM_MAX_TRIES)
+      ESP_LOGW(TAG, "Device on the USB port does not enumerate, retrying every %" PRIu32 " s",
+               ROOT_SLOW_RETRY_MS / 1000);
+  }
+  this->root_retry_at_ = xTaskGetTickCount() + pdMS_TO_TICKS(delay_ms);
 }
 
 void UsbBus::root_handle_events_() {
@@ -616,7 +643,10 @@ void UsbBus::root_handle_events_() {
   hcd_port_event_t ev = hcd_port_handle_event(port);
   switch (ev) {
     case HCD_PORT_EVENT_CONNECTION:
-      this->root_enumerate_();
+      // Enumerated by root_retry_() right after this, once the connection has settled.
+      this->root_connected_ = true;
+      this->root_enum_tries_ = 0;
+      this->root_retry_at_ = xTaskGetTickCount() + pdMS_TO_TICKS(100);  // connect debounce, USB 2.0 7.1.7.3
       break;
     case HCD_PORT_EVENT_DISCONNECTION:
     case HCD_PORT_EVENT_ERROR:
@@ -624,7 +654,7 @@ void UsbBus::root_handle_events_() {
       ESP_LOGD(TAG, "Root port event %d", ev);
       this->remove_all_();
       this->root_free_pipe_();
-      this->root_enum_failed_ = false;
+      this->root_connected_ = false;
       if (hcd_port_get_state(port) == HCD_PORT_STATE_RECOVERY)
         hcd_port_recover(port);
       if (hcd_port_get_state(port) == HCD_PORT_STATE_NOT_POWERED)
@@ -641,8 +671,19 @@ void UsbBus::scan_hub_(int idx) {
     if (!hub.used || !hub.is_hub)
       return;
     uint16_t st, ch;
-    if (this->port_status_(hub, port, &st, &ch) != ESP_OK)
-      return;  // hub went away; its parent's scan removes it
+    if (this->port_status_(hub, port, &st, &ch) != ESP_OK) {
+      // Unplugged: the parent's scan removes it. Still attached but not answering (hung firmware):
+      // remove it after a few scans, so its ports stop showing stale state; it is then reset and
+      // enumerated again by its parent's scan, or by root_retry_() for the hub on the root port.
+      if (++hub.fail_count >= HUB_MAX_FAILS) {
+        ESP_LOGW(TAG, "Hub %s does not answer, enumerating it again", hub.location);
+        if (hub.parent >= 0)
+          this->nodes_[hub.parent].enum_tries[hub.parent_port] = 0;
+        this->remove_(idx);
+      }
+      return;
+    }
+    hub.fail_count = 0;
     hub.port_status[port] = st;
     if (ch & C_PORT_CONNECTION) {
       this->port_feature_(hub, port, false, FEAT_C_PORT_CONNECTION);

@@ -108,7 +108,8 @@ class UsbBus {
   void apply_initial_power_(Node &hub);
 
   // Root port and scanning.
-  void root_enumerate_();
+  bool root_enumerate_();
+  void root_retry_();
   void root_handle_events_();
   void root_free_pipe_();
   void scan_();
@@ -127,7 +128,9 @@ class UsbBus {
   void *port_hdl_{nullptr};
   void *pipe_hdl_{nullptr};
   void *urb_{nullptr};
-  bool root_enum_failed_{false};
+  bool root_connected_{false};   // a device is attached to the root port
+  uint8_t root_enum_tries_{0};   // failed enumerations since it attached
+  TickType_t root_retry_at_{0};  // earliest tick of the next attempt
 
   Node *nodes_{nullptr};  // MAX_DEVICES entries
   bool addr_used_[128]{};

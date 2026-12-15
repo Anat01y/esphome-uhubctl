@@ -114,7 +114,11 @@ All four take `location` (required), `port` (required, 1–14) and the usual ent
 
 - `switch`: also `restore_mode`, default `RESTORE_DEFAULT_ON`. The restored state is applied
   when the hub is enumerated, so a port that should stay off does not get switched on at boot.
+  The switch shows the power you asked for. If the hub cuts the power itself (over-current
+  protection), the switch stays on and the device sensor shows `off`; toggle the switch to power
+  the port again.
 - `button`: also `off_time`, default `2s`. While a cycle runs, the switch keeps showing "on".
+  On a port that is switched off the button does nothing.
 
 ## How it works
 
@@ -128,6 +132,9 @@ All four take `location` (required), `port` (required, 1–14) and the usual ent
   what is attached. Hubs are configured and their ports powered.
 - Port power uses the same USB 2.0 hub class requests that uhubctl sends through libusb:
   `GET_STATUS(port)` and `SET_FEATURE`/`CLEAR_FEATURE(PORT_POWER)`.
+- A hub that stops answering while still attached is dropped after 3 failed scans (its ports
+  show `hub not found`) and reset and enumerated again. The device on the ESP32's port is retried
+  every 10 s for as long as it stays attached and does not enumerate.
 - All USB work runs in its own FreeRTOS task. ESPHome's main loop only reads a snapshot and
   queues commands, so it never blocks on USB.
 
