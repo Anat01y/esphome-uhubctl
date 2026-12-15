@@ -97,6 +97,7 @@ class UsbHubPowerComponent : public Component {
     SlotLocation slots[MAX_SLOTS];
   };
 
+  static bool saved_slots_valid_(const SavedSlots &saved);
   void publish_entry_(PortEntry *entry);
   void describe_(const PortEntry *entry, char *out, size_t len);
   void log_report_(bool config_level);

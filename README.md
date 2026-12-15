@@ -77,7 +77,9 @@ At first boot the component maps the slots to the hub's ports:
 3. On later boots the saved mapping is used right away, so each port gets its switch state as soon
    as its chip appears. Once the hub has settled the mapping is checked against it; if it does not
    match (another hub, even with the same chip), it is learned again. `Re-learn port mapping` does
-   the same on request. While a mapping is learned, every port is powered.
+   the same on request. While a mapping is learned, every port is powered, so that chips behind a
+   port switched off by the old mapping show up; if learning fails, those ports are switched off
+   again. A hub plugged into a port after the mapping was learned is fine: the port stays a slot.
 
 USB cannot tell which socket on the case is "7", so slot `USB 07` is always the same socket but
 not necessarily the one labelled 7. To find out, plug a device into each socket and watch which

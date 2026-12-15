@@ -2,6 +2,7 @@
 
 #include "usb_hub_power.h"
 
+#include <cstddef>
 #include <cstring>
 
 #include "esphome/core/hal.h"
@@ -59,6 +60,18 @@ void UsbHubPowerComponent::add_switch(UsbHubPowerSwitch *sw, PortEntry *entry) {
 }
 #endif
 
+bool UsbHubPowerComponent::saved_slots_valid_(const SavedSlots &saved) {
+  if (saved.chip_rule != CHIPS_SAME_MODEL && saved.chip_rule != CHIPS_ANY_HUB)
+    return false;
+  for (size_t i = 0; i < saved.count; i++) {
+    const SlotLocation &slot = saved.slots[i];
+    if (memchr(slot.location, '\0', LOC_LEN) == nullptr || slot.location[0] < '1' || slot.location[0] > '9' ||
+        slot.port == 0)
+      return false;
+  }
+  return true;
+}
+
 void UsbHubPowerComponent::setup() {
 #ifdef USE_SWITCH
   // Restore switch states first: they decide how the hub ports are powered on attach.
@@ -77,7 +90,18 @@ void UsbHubPowerComponent::setup() {
           global_preferences->make_preference<SavedSlots>(fnv1_hash("usbhub_slots") ^ this->slots_.size(), true);
       // Restore the learned mapping, so ports get their switch state as soon as the hub appears.
       SavedSlots saved{};
-      if (this->slots_pref_.load(&saved) && saved.count == this->slots_.size()) {
+      bool loaded = this->slots_pref_.load(&saved) && saved.count == this->slots_.size();
+      if (loaded && !saved_slots_valid_(saved)) {
+        // The first automatic-mode build saved {root_id, count, slots} without chip_rule: the same size,
+        // so it loads, but the slots start one byte earlier. Move them into place; that build only knew
+        // CHIPS_SAME_MODEL.
+        static_assert(sizeof(SavedSlots) >= offsetof(SavedSlots, chip_rule) + sizeof(saved.slots), "layout");
+        memmove(saved.slots, &saved.chip_rule, sizeof(saved.slots));
+        saved.chip_rule = CHIPS_SAME_MODEL;
+        loaded = saved_slots_valid_(saved);
+        ESP_LOGD(TAG, "Saved port mapping in the older format: %s", loaded ? "converted" : "ignored");
+      }
+      if (loaded) {
         for (size_t i = 0; i < this->slots_.size(); i++) {
           memcpy(this->slots_[i]->location, saved.slots[i].location, LOC_LEN);
           this->slots_[i]->location[LOC_LEN - 1] = '\0';

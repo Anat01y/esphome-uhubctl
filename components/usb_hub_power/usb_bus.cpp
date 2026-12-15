@@ -848,13 +848,23 @@ bool UsbBus::is_chip_(int idx) const {
   return root >= 0 && this->node_id_(idx) == this->node_id_(root) && this->is_chip_(n.parent);
 }
 
+bool UsbBus::is_slot_(const char *location, uint8_t port) const {
+  for (auto *w : this->slots_) {
+    if (w->port == port && strcmp(w->location, location) == 0)
+      return true;
+  }
+  return false;
+}
+
 // Ports of the hub for devices, in tree order: a chip's ports 1..n, descending into internal links.
-void UsbBus::collect_ports_(int hub, std::vector<SlotLocation> *out) const {
+// stop_at_slots: a port that is a slot is a port for devices, whatever is plugged into it (a hub of
+// the same model plugged in by the user is not one of the hub's chips).
+void UsbBus::collect_ports_(int hub, std::vector<SlotLocation> *out, bool stop_at_slots) const {
   const Node &h = this->nodes_[hub];
   for (int p = 1; p <= h.nports; p++) {
     int c = h.child[p];
-    if (c >= 0 && this->is_chip_(c)) {
-      this->collect_ports_(c, out);
+    if (c >= 0 && this->is_chip_(c) && !(stop_at_slots && this->is_slot_(h.location, p))) {
+      this->collect_ports_(c, out, stop_at_slots);
     } else {
       SlotLocation sl{};
       snprintf(sl.location, sizeof(sl.location), "%s", h.location);
@@ -881,7 +891,8 @@ void UsbBus::clear_slots_() {
   this->slots_mapped_ = false;
   this->slots_verified_ = false;
   // A port switched off by the old mapping may hide one of the hub's chips: power the ports so
-  // the whole hub is seen. Learning applies the switches' states again.
+  // the whole hub is seen. Learning applies the switches' states again; if it fails, these ports
+  // are switched off again.
   this->power_on_unwatched_();
   this->topology_changed_(true);
 }
@@ -903,8 +914,30 @@ void UsbBus::power_on_unwatched_() {
       uint16_t st;
       if (this->port_status_(h, p, &st, nullptr) == ESP_OK)
         h.port_status[p] = st;
+      SlotLocation sl{};
+      snprintf(sl.location, sizeof(sl.location), "%s", h.location);
+      sl.port = p;
+      this->powered_for_learning_.push_back(sl);
     }
   }
+}
+
+// Learning failed: the switches have no port, so restore what the ports had before clear_slots_().
+void UsbBus::power_off_after_failed_learn_() {
+  for (const auto &sl : this->powered_for_learning_) {
+    int idx = this->find_by_location_(sl.location);
+    if (idx < 0)
+      continue;
+    Node &h = this->nodes_[idx];
+    if (sl.port > h.nports || h.lpsm == LPSM_NONE)
+      continue;
+    ESP_LOGI(TAG, "Hub %s port %u: power off again (it was off before learning)", h.location, sl.port);
+    this->port_feature_(h, sl.port, false, FEAT_PORT_POWER);
+    uint16_t st;
+    if (this->port_status_(h, sl.port, &st, nullptr) == ESP_OK)
+      h.port_status[sl.port] = st;
+  }
+  this->powered_for_learning_.clear();
 }
 
 // A restored mapping must be what learning would give on the attached hub. Otherwise it is from
@@ -914,7 +947,7 @@ bool UsbBus::verify_slots_() {
   if (root < 0 || !this->nodes_[root].is_hub)
     return true;  // nothing to check against yet
   std::vector<SlotLocation> ports;
-  this->collect_ports_(root, &ports);
+  this->collect_ports_(root, &ports, true);
   bool match = ports.size() == this->slots_.size();
   for (size_t i = 0; match && i < ports.size(); i++)
     match = ports[i].port == this->slots_[i]->port && strcmp(ports[i].location, this->slots_[i]->location) == 0;
@@ -974,8 +1007,10 @@ void UsbBus::learn_slots_() {
              "with 'order:' (see the topology report).",
              static_cast<unsigned>(same_model_count), static_cast<unsigned>(ports.size()),
              static_cast<unsigned>(this->slots_.size()));
+    this->power_off_after_failed_learn_();
     return;
   }
+  this->powered_for_learning_.clear();  // the switches' states are applied below
   for (size_t i = 0; i < ports.size(); i++) {
     memcpy(this->slots_[i]->location, ports[i].location, LOC_LEN);
     this->slots_[i]->port = ports[i].port;
@@ -1120,8 +1155,10 @@ void UsbBus::publish_snapshot_() {
     const char *device = "";
     if (present && this->nodes_[idx].child[w->port] >= 0)
       device = this->nodes_[this->nodes_[idx].child[w->port]].description;
-    if (present != w->hub_present || status != w->status || strcmp(device, w->device) != 0) {
+    bool mapped = w->location[0] != '\0';
+    if (present != w->hub_present || mapped != w->mapped || status != w->status || strcmp(device, w->device) != 0) {
       w->hub_present = present;
+      w->mapped = mapped;
       w->status = status;
       snprintf(w->device, sizeof(w->device), "%s", device);
       changed = true;
