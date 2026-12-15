@@ -1,4 +1,4 @@
-esp-uhubctl – uhubctl port for ESP32-S3 (USB OTG host).
+esphome-uhubctl – uhubctl port for ESPHome on ESP32-S2/S3 (USB OTG host).
 
 Based on uhubctl – USB hub per-port power control.
 Copyright (c) 2009-2026, Vadim Mikhailov
@@ -16,3 +16,7 @@ GNU General Public License for more details.
 You should have received a copy of the GNU General Public License along
 with this program (see COPYING); if not, write to the Free Software Foundation, Inc.,
 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+
+components/uhubctl/hcd.h and components/uhubctl/usb_private.h are copied unchanged
+from ESP-IDF 5.5.6: SPDX-FileCopyrightText Espressif Systems (Shanghai) CO LTD,
+SPDX-License-Identifier Apache-2.0.
