@@ -4,6 +4,8 @@
 power of individual USB hub ports from Home Assistant. An ESP32-S3 (or S2) acts as the USB host for
 the hub, the way a PC does for desktop uhubctl.
 
+![Ports 1 and 2 switched off and on from Home Assistant: their LEDs on the 16-port hub follow](docs/demo.gif)
+
 For every hub port you can expose:
 
 | Platform | Entity | What it does |
