@@ -1,5 +1,5 @@
 # ESP32-S3 + 16-port USB hub (5 chained RTS5411 hub chips), every port in Home Assistant.
-# Automatic mode: usbhub creates the entities of every port and maps them to the hub's ports.
+# Automatic mode: usb_hub_power creates the entities of every port and maps them to the hub's ports.
 
 esphome:
   name: usb-hub
@@ -30,11 +30,11 @@ wifi:
 
 external_components:
   - source: github://Anat01y/esphome-uhubctl
-    components: [usbhub]
+    components: [usb_hub_power]
 
 # Creates "USB 01 power" (switch), "USB 01 connected" (binary sensor), "USB 01 device"
 # (text sensor) and "USB 01 power cycle" (button) for ports 01..16, plus "Re-learn port mapping".
 # The hub's internal links between its chips are found and left out. The mapping is learned
 # once and saved; the log shows which port is which ("USB topology").
-usbhub:
+usb_hub_power:
   ports: 16

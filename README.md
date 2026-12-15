@@ -1,6 +1,6 @@
 # esphome-uhubctl
 
-`usbhub`: [uhubctl](https://github.com/mvp/uhubctl) for [ESPHome](https://esphome.io). Switch the
+`usb_hub_power`: [uhubctl](https://github.com/mvp/uhubctl) for [ESPHome](https://esphome.io). Switch the
 power of individual USB hub ports from Home Assistant. An ESP32-S3 (or S2) acts as the USB host for
 the hub, the way a PC does for desktop uhubctl.
 
@@ -48,13 +48,13 @@ logger:
 
 external_components:
   - source: github://Anat01y/esphome-uhubctl
-    components: [usbhub]
+    components: [usb_hub_power]
 ```
 
 ### Automatic: give the number of ports
 
 ```yaml
-usbhub:
+usb_hub_power:
   ports: 16
 ```
 
@@ -85,7 +85,7 @@ not necessarily the one labelled 7. To find out, plug a device into each socket 
 YAML: the log prints the learned mapping as a ready-to-edit `order:` list.
 
 ```yaml
-usbhub:
+usb_hub_power:
   ports: 16
   order: ["1-1:1", "1-1:2", "1-1.3:1", "1-1.3:2",            # USB 01-04
           "1-1.3.3:1", "1-1.3.3:2", "1-1.3.3:3", "1-1.3.3:4",  # USB 05-08
@@ -94,7 +94,7 @@ usbhub:
 
 ### Manual: list the ports
 
-Flash once with just `usbhub:` and open the device logs (Home Assistant: ESPHome → device →
+Flash once with just `usb_hub_power:` and open the device logs (Home Assistant: ESPHome → device →
 Logs). The component prints the hub tree and the config for it, ready to copy:
 
 ```
@@ -105,7 +105,7 @@ USB topology: 5 hub chips, 16 ports for devices
   port 3: hub chip 1-1.3 (internal link)
   ...
 Or manual: one package per port (renumber n to match the hub's labels):
-usbhub:
+usb_hub_power:
 
 packages:
   usb_ports:
@@ -117,35 +117,35 @@ packages:
 
 The report is printed at boot, when the hubs change, and whenever a log viewer connects. With the
 default `tx_buffer_size` (512) a long config is split over several log messages: drop the
-`[I][usbhub:...]` lines when copying, or set `tx_buffer_size: 2048`.
+`[I][usb_hub_power:...]` lines when copying, or set `tx_buffer_size: 2048`.
 
 Each port can also be written out by hand. `location` is the hub in uhubctl's format (`1-1` is
 the hub on the ESP32's port, `1-1.3` the hub on its port 3) and `port` its port number:
 
 ```yaml
-usbhub:
+usb_hub_power:
 
 switch:
-  - platform: usbhub
+  - platform: usb_hub_power
     name: "USB 1 power"
     location: "1-1"
     port: 1
 
 button:
-  - platform: usbhub
+  - platform: usb_hub_power
     name: "USB 1 power cycle"
     location: "1-1"
     port: 1
     off_time: 2s
 
 binary_sensor:
-  - platform: usbhub
+  - platform: usb_hub_power
     name: "USB 1 connected"
     location: "1-1"
     port: 1
 
 text_sensor:
-  - platform: usbhub
+  - platform: usb_hub_power
     name: "USB 1 device"
     location: "1-1"
     port: 1
@@ -161,7 +161,7 @@ Complete configs: [examples/16-port-hub.yaml](examples/16-port-hub.yaml) (automa
 
 ## Configuration
 
-### `usbhub:`
+### `usb_hub_power:`
 
 | Option | Default | |
 |---|---|---|
@@ -218,9 +218,37 @@ All four take `location` (required), `port` (required, 1–14) and the usual ent
 - ESP-IDF framework only, ESP32-S2/S3 only, and ESP-IDF **5.5.6 or a later 5.5.x** (ESPHome
   2026.11's default). The HCD is a private ESP-IDF API: `hcd.h` and `usb_private.h` are bundled
   unchanged from ESP-IDF 5.5.6 (Apache-2.0, © Espressif) and must match the IDF version.
-- Cannot be combined with ESPHome's `usb_host` component (both need the OTG controller).
+- Cannot be combined with ESPHome's `usb_host` component, so `usb_uart` and other USB device
+  components cannot talk to devices on the hub. See below.
 - Full Speed only (the ESP32-S2/S3 host has no High Speed), and no USB 3.
 - Low-speed devices (keyboards, mice) behind a hub are shown as `connected` but not identified.
+
+## ESPHome's `usb_host` component
+
+`usb_hub_power` has its own small USB host and cannot be used together with ESPHome's
+`usb_host` (the build refuses the combination). Both drive the same USB OTG controller, and
+there is only one.
+
+A backend built on `usb_host` is technically possible: with `enable_hubs: true`, ESP-IDF's USB
+Host Library enumerates hubs; this component could register as one more client, rebuild the
+locations from each device's parent hub and port, and send the same `SET_FEATURE` /
+`CLEAR_FEATURE(PORT_POWER)` requests to the hubs. It would let `usb_uart` and similar components
+use the devices on the hub. It is not implemented, because of a hardware limit:
+
+- The ESP32-S2/S3 USB OTG controller has **8 host channels**. The USB Host Library keeps one
+  channel per open pipe for as long as a device is attached: a hub takes 2 (control and status
+  interrupt), every other device at least 1, and a serial device (`usb_uart`) about 4
+  (control, bulk in, bulk out, interrupt).
+- So under `usb_host` a single 4-port hub with two or three simple devices, or with one serial
+  device, already uses most of the channels. A 16-port hub, which is 5 hub chips, needs 10
+  channels for its chips alone and cannot even be enumerated completely.
+- `usb_hub_power` avoids the limit by using a single control pipe for every device (one
+  channel), switched to each device's address before a request, and by polling hub ports
+  instead of keeping their interrupt pipes open. That works for hubs and power control, but
+  leaves no way to run class drivers such as serial.
+
+Also untested: the USB Host Library's own hub driver tracks each port's state, and switching a
+port's power behind its back would have to look to it like an unplug and re-plug.
 
 ## License
 

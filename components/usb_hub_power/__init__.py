@@ -1,4 +1,4 @@
-"""usbhub for ESPHome: per-port power control of USB hubs on the ESP32-S2/S3 USB OTG port.
+"""usb_hub_power for ESPHome: per-port power control of USB hubs on the ESP32-S2/S3 USB OTG port.
 
 Port of https://github.com/mvp/uhubctl (GPL-2.0). See README.md.
 """
@@ -32,9 +32,9 @@ AUTO_LOAD = ["switch", "binary_sensor", "text_sensor", "button"]
 # Both drive the USB OTG controller.
 CONFLICTS_WITH = ["usb_host"]
 
-DOMAIN = "usbhub"
+DOMAIN = "usb_hub_power"
 
-CONF_USBHUB_ID = "usbhub_id"
+CONF_USB_HUB_POWER_ID = "usb_hub_power_id"
 CONF_LOCATION = "location"
 CONF_SCAN_INTERVAL = "scan_interval"
 CONF_CONTROL_TIMEOUT = "control_timeout"
@@ -48,15 +48,19 @@ CONF_SLOTS = "_slots"
 CONF_RELEARN = "_relearn"
 MAX_SLOTS = 48  # usb_bus.h
 
-usbhub_ns = cg.esphome_ns.namespace("usbhub")
-UsbHubComponent = usbhub_ns.class_("UsbHubComponent", cg.Component)
-UsbHubSwitch = usbhub_ns.class_("UsbHubSwitch", switch.Switch)
-UsbHubCycleButton = usbhub_ns.class_("UsbHubCycleButton", button.Button)
-UsbHubRelearnButton = usbhub_ns.class_("UsbHubRelearnButton", button.Button)
+usb_hub_power_ns = cg.esphome_ns.namespace("usb_hub_power")
+UsbHubPowerComponent = usb_hub_power_ns.class_("UsbHubPowerComponent", cg.Component)
+UsbHubPowerSwitch = usb_hub_power_ns.class_("UsbHubPowerSwitch", switch.Switch)
+UsbHubPowerCycleButton = usb_hub_power_ns.class_(
+    "UsbHubPowerCycleButton", button.Button
+)
+UsbHubPowerRelearnButton = usb_hub_power_ns.class_(
+    "UsbHubPowerRelearnButton", button.Button
+)
 
 # Entity schemas, shared by the platforms (manual mode) and the generated entities (automatic mode).
 POWER_SWITCH_SCHEMA = switch.switch_schema(
-    UsbHubSwitch, default_restore_mode="RESTORE_DEFAULT_ON", icon="mdi:usb-port"
+    UsbHubPowerSwitch, default_restore_mode="RESTORE_DEFAULT_ON", icon="mdi:usb-port"
 )
 CONNECTED_SENSOR_SCHEMA = binary_sensor.binary_sensor_schema(
     device_class=DEVICE_CLASS_PLUG
@@ -65,10 +69,10 @@ DEVICE_SENSOR_SCHEMA = text_sensor.text_sensor_schema(
     icon="mdi:usb", entity_category=ENTITY_CATEGORY_DIAGNOSTIC
 )
 CYCLE_BUTTON_SCHEMA = button.button_schema(
-    UsbHubCycleButton, device_class=DEVICE_CLASS_RESTART, icon="mdi:restart"
+    UsbHubPowerCycleButton, device_class=DEVICE_CLASS_RESTART, icon="mdi:restart"
 )
 RELEARN_BUTTON_SCHEMA = button.button_schema(
-    UsbHubRelearnButton, entity_category=ENTITY_CATEGORY_CONFIG, icon="mdi:refresh"
+    UsbHubPowerRelearnButton, entity_category=ENTITY_CATEGORY_CONFIG, icon="mdi:refresh"
 )
 
 _LOCATION_RE = re.compile(r"1-\d+(\.\d+){0,5}")
@@ -141,7 +145,7 @@ def _generate_slots(config):
     config[CONF_SLOTS] = slots
     if order is None:
         config[CONF_RELEARN] = RELEARN_BUTTON_SCHEMA(
-            {CONF_ID: "usbhub_relearn", CONF_NAME: "Re-learn port mapping"}
+            {CONF_ID: "usb_hub_power_relearn", CONF_NAME: "Re-learn port mapping"}
         )
     return config
 
@@ -149,7 +153,7 @@ def _generate_slots(config):
 # Shared by all platforms: which hub port an entity belongs to.
 PORT_SCHEMA = cv.Schema(
     {
-        cv.GenerateID(CONF_USBHUB_ID): cv.use_id(UsbHubComponent),
+        cv.GenerateID(CONF_USB_HUB_POWER_ID): cv.use_id(UsbHubPowerComponent),
         cv.Required(CONF_LOCATION): validate_location,
         cv.Required(CONF_PORT): cv.int_range(min=1, max=14),
     }
@@ -159,7 +163,7 @@ PORT_SCHEMA = cv.Schema(
 CONFIG_SCHEMA = cv.All(
     cv.Schema(
         {
-            cv.GenerateID(): cv.declare_id(UsbHubComponent),
+            cv.GenerateID(): cv.declare_id(UsbHubPowerComponent),
             cv.Optional(CONF_SCAN_INTERVAL, default="500ms"): cv.All(
                 cv.positive_time_period_milliseconds,
                 cv.Range(min=cv.TimePeriod(milliseconds=100)),
@@ -190,7 +194,7 @@ def _final_validate(config):
     version = idf_version()
     if not cv.Version(5, 5, 6) <= version < cv.Version(5, 6, 0):
         raise cv.Invalid(
-            f"usbhub needs ESP-IDF 5.5.6 or a later 5.5.x release (got {version}). "
+            f"usb_hub_power needs ESP-IDF 5.5.6 or a later 5.5.x release (got {version}). "
             "Set esp32: framework: version to a 5.5.x release, or use ESPHome's recommended version."
         )
     # The internal USB PHY is shared by USB-Serial-JTAG and USB OTG; OTG takes it over in host mode.
@@ -198,7 +202,7 @@ def _final_validate(config):
     hardware_uart = logger.get("hardware_uart")
     if hardware_uart in ("USB_SERIAL_JTAG", "USB_CDC") and logger.get("baud_rate") != 0:
         raise cv.Invalid(
-            "usbhub uses the USB OTG port in host mode, so the logger cannot use the "
+            "usb_hub_power uses the USB OTG port in host mode, so the logger cannot use the "
             "built-in USB port. Set 'logger: hardware_uart: UART0' (or 'baud_rate: 0')."
         )
     return config

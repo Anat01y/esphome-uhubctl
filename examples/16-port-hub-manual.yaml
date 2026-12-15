@@ -39,9 +39,9 @@ wifi:
 
 external_components:
   - source: github://Anat01y/esphome-uhubctl
-    components: [usbhub]
+    components: [usb_hub_power]
 
-usbhub:
+usb_hub_power:
 
 # One package per port; "n" is the number shown in Home Assistant.
 packages:

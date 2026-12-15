@@ -22,30 +22,30 @@ wifi:
 
 external_components:
   - source: github://Anat01y/esphome-uhubctl
-    components: [usbhub]
+    components: [usb_hub_power]
 
-usbhub:
+usb_hub_power:
 
 switch:
-  - platform: usbhub
+  - platform: usb_hub_power
     name: "USB 1 power"
     location: "1-1"
     port: 1
 
 binary_sensor:
-  - platform: usbhub
+  - platform: usb_hub_power
     name: "USB 1 connected"
     location: "1-1"
     port: 1
 
 text_sensor:
-  - platform: usbhub
+  - platform: usb_hub_power
     name: "USB 1 device"
     location: "1-1"
     port: 1
 
 button:
-  - platform: usbhub
+  - platform: usb_hub_power
     name: "USB 1 power cycle"
     location: "1-1"
     port: 1
